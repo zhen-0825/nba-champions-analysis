@@ -509,3 +509,30 @@ def champ_scorer_spread(player_seasons, champs):
     out = g.agg(abbreviation=("abbreviation", "first"), top_name=("player_name", "first"),
                 top_share=("share", "max"), eff_n=("share", lambda s: 1 / (s ** 2).sum())).reset_index()
     return out.sort_values("top_share", ascending=False).reset_index(drop=True)
+
+
+def b2b_split(tg):
+    """背靠背：只有自己累 vs 兩隊都累（11/29）。每一場依「自己、對手」有沒有背靠背分四種情況。
+    背靠背＝和自己前一場只差 1 天（休息 0 天）；每隊本季第一場不知道休息幾天，不算。只看例行賽、已打完的比賽。
+    回傳 (一隊一場一列，含 case 欄位, 每隊一列：只有自己背靠背的勝敗)"""
+    if tg is None or tg.empty:
+        return pd.DataFrame(), pd.DataFrame()
+    d = tg[tg["season_type"] == "Regular Season"] if "season_type" in tg else tg
+    d = d.dropna(subset=["wl"]).sort_values(["abbreviation", "game_date"]).copy()
+    d["rest"] = (d["game_date"] - d.groupby("abbreviation")["game_date"].shift(1)).dt.days - 1
+    d = d[["game_id", "abbreviation", "wl", "rest"]]
+    # 同一個 game_id 的另一隊＝對手
+    m = d.merge(d.rename(columns={"abbreviation": "opp", "wl": "opp_wl", "rest": "opp_rest"}), on="game_id")
+    m = m[(m["abbreviation"] != m["opp"])].dropna(subset=["rest", "opp_rest"])
+    if m.empty:
+        return pd.DataFrame(), pd.DataFrame()
+    me, op = m["rest"] == 0, m["opp_rest"] == 0
+    m["case"] = np.select([me & op, me & ~op, ~me & op], ["兩隊都背靠背", "只有自己背靠背", "只有對手背靠背"],
+                          default="兩隊都有休息")
+    m["win"] = (m["wl"] == "W").astype(int)
+    solo = m[m["case"] == "只有自己背靠背"].groupby("abbreviation")["win"].agg(n_solo="size", w_solo="sum")
+    allg = m.groupby("abbreviation")["win"].agg(n_all="size", w_all="sum")
+    per = allg.join(solo, how="left").fillna(0).reset_index()
+    per["pct_all"] = per["w_all"] / per["n_all"]
+    per["pct_solo"] = per["w_solo"] / per["n_solo"].where(per["n_solo"] > 0)
+    return m.reset_index(drop=True), per

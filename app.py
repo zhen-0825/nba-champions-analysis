@@ -1849,6 +1849,48 @@ if PAGE == "奪冠列車":
                 st.caption("只算有存下預測、而且已經打完的例行賽；預測包含比賽前存下的與事後回推的。"
                            "5 分以內＝最後分差 5 分以內的比賽（勝-敗）。")
 
+        # ===== 7. 背靠背：只有自己累 vs 兩隊都累（本季故事 2026-11-29）=====
+        M7, B7 = ss.b2b_split(S["tg"])
+        slot7 = section("7　背靠背：只有自己累，還是兩隊都累",
+                        "背靠背＝連兩天出賽。很多背靠背的比賽，對手前一天也有比賽（兩隊都累），這種比賽誰也不吃虧；"
+                        "真正吃虧的是「只有自己背靠背、對手有休息」。灰點＝本季勝率、紫點＝只有自己背靠背時的勝率；"
+                        "空心點＝這種比賽不到 3 場，只能當參考。冠軍指數前 10 隊。", anchor="train7")
+        if M7.empty:
+            st.info("本季還沒有足夠的比賽可以分出背靠背（每隊第一場不知道休息幾天，不算）。")
+        else:
+            B10 = T[["abbreviation"]].head(10).merge(B7, on="abbreviation", how="inner")
+            B10 = B10[B10["n_solo"] > 0]
+            if B10.empty:
+                st.caption("列車前 10 隊本季還沒有「只有自己背靠背」的比賽。")
+            else:
+                st.plotly_chart(dumbbell([f"{zh(a)}（{int(w)}-{int(n - w)}）" for a, w, n in
+                                          zip(B10["abbreviation"], B10["w_solo"], B10["n_solo"])],
+                                         B10["pct_all"] * 100, B10["pct_solo"] * 100, "本季勝率", "只有自己背靠背",
+                                         44 * len(B10) + 60, "%", hollow=B10["n_solo"] < 3),
+                                width="stretch", config={"displayModeBar": False})
+            solo = M7[M7["case"] == "只有自己背靠背"]
+            both = M7[M7["case"] == "兩隊都背靠背"]
+            mine = M7[M7["case"].isin(["只有自己背靠背", "兩隊都背靠背"])]
+            lines = []
+            if len(solo):
+                sw = solo["win"].mean()
+                lines.append(f"全聯盟「只有一隊背靠背」的 {len(solo)} 場，累的那一隊{'只' if sw < 0.5 else ('反而' if sw > 0.5 else '')}贏了 {sw:.0%}"
+                             f"（背靠背不吃虧的話應該是 50%）")
+            if len(mine) and len(both):
+                lines.append(f"如果不分對手累不累，背靠背的勝率是 {mine['win'].mean():.0%}；其中有 {len(both) // 2} 場是兩隊都背靠背，"
+                             "這種比賽一定一勝一敗，會把差距沖淡。")
+            insight(lines or ["本季背靠背的比賽還很少"], where=slot7, check=(
+                "冠軍故事「賽程與休息」只知道自己休息幾天、不知道對手是不是也背靠背；這裡把對手也算進來，"
+                "看「只有自己累」時才是真正的吃虧。開季每隊只有 1～4 場這種比賽，單一球隊只能當早期訊號。"))
+            to_story("賽程與休息", "train_to_rest7")
+            with st.expander("全聯盟：四種情況的勝率"):
+                order = ["只有自己背靠背", "兩隊都背靠背", "只有對手背靠背", "兩隊都有休息"]
+                agg = M7.groupby("case")["win"].agg(["size", "mean"]).reindex(order).dropna()
+                nice_table(pd.DataFrame({"情況": agg.index, "場數（以球隊算）": agg["size"].astype(int),
+                                         "勝率": [f"{v:.0%}" for v in agg["mean"]]}), num_cols=("場數（以球隊算）", "勝率"))
+                st.caption("一場比賽有兩隊，所以「以球隊算」的場數是比賽場數的 2 倍；"
+                           "「兩隊都背靠背」和「兩隊都有休息」的勝率一定是 50%（每場一勝一敗），放在這裡當對照。")
+
 # ---------- 焦點人物：本季誰最值得看？（2026-11-23 改版新頁）----------
 if PAGE == "焦點人物":
     S = season_data()
