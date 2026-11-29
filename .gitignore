@@ -6,3 +6,4 @@ data/
 reports/
 __pycache__/
 logs/
+spec.html
