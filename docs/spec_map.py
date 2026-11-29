@@ -64,23 +64,15 @@ def defs(path):
     return out
 
 
-def page_blocks(lines):
-    """[(頁名, 開始行, 結束行)]：頂層的 if PAGE == "X": 區段"""
-    starts = []
-    for i, ln in enumerate(lines, 1):
-        m = re.match(r'^if PAGE == (?:"([^"]+)"|(\w+)):', ln)
-        if m:
-            starts.append((m.group(1) or m.group(2), i))
+def page_blocks(tree):
+    """[(頁名, 開始行, 結束行)]：頂層的 if PAGE == "X": 區段（用 ast 找，字串裡的文字不會干擾）"""
     out = []
-    for k, (name, a) in enumerate(starts):
-        b = starts[k + 1][1] - 1 if k + 1 < len(starts) else len(lines)
-        # 區段到下一個頂層（沒縮排）的程式為止
-        for j in range(a, b):
-            t = lines[j]
-            if t and not t[0].isspace() and not t.startswith("#") and not t.startswith(("else", "elif")):
-                b = j
-                break
-        out.append((name, a, b))
+    for n in tree.body:
+        if isinstance(n, ast.If) and isinstance(n.test, ast.Compare) and isinstance(n.test.left, ast.Name) \
+                and n.test.left.id == "PAGE" and len(n.test.comparators) == 1:
+            c = n.test.comparators[0]
+            name = c.value if isinstance(c, ast.Constant) else getattr(c, "id", "?")
+            out.append((name, n.lineno, n.body[-1].end_lineno))
     return out
 
 
@@ -150,29 +142,23 @@ def cell(items, n=6):
     return "<br>".join(items[:n]) + (f"<br>…等 {len(items) - n} 項" if len(items) > n else "") if items else "—"
 
 
-def main():
+def collect():
+    """整理成資料（給 spec_site.py 做網頁用）：
+    {"app_lines", "pages": [{"name", "spans", "sections": [{"title","a","b","data","ui","calc"}]}],
+     "modules": [{"mod","path","lines","funcs": [(名稱, 行, 說明)]}]}"""
     app_path = os.path.join(ROOT, "app.py")
     lines = open(app_path, encoding="utf-8").read().splitlines()
     app_defs = defs(app_path)
     mod_defs = {k: defs(os.path.join(ROOT, v)) for k, v in MODULES.items() if os.path.exists(os.path.join(ROOT, v))}
     consts = resolve_names(lines)
-    blocks = page_blocks(lines)
+    blocks = page_blocks(ast.parse("\n".join(lines)))
     # 同一頁可能有好幾段（首頁頁首、首頁內容）：合併
-    pages = OrderedDict()
+    grouped = OrderedDict()
     for name, a, b in blocks:
         name = consts.get(name, name)
-        pages.setdefault(name, []).append((a, b))
-
-    print(f"# 頁面怎麼做出來的\n")
-    print(f"自動產生：讀 `app.py`（{len(lines):,} 行）與 `season_stats.py`、`stories.py`、`factcheck.py`，"
-          f"共 {len(pages)} 頁。每一頁列出它的每個區塊（網頁上看到的標題）在第幾行、讀哪些資料、"
-          "畫面上有哪些元件、用了哪些計算；函式的說明取自程式裡的 docstring（函式第一行的說明文字）。\n")
-    print("讀法：先找到網頁上的標題 → 看「程式位置」→ 在 VS Code 按 `Ctrl` + `G` 輸入行數就會跳到那裡。\n")
-    for name, spans in pages.items():
-        a0, b0 = spans[0][0], spans[-1][1]
-        rng = "、".join(f"{a}–{b}" for a, b in spans)
-        print(f"## {name}\n")
-        print(f"程式位置：`app.py` 第 {rng} 行。\n")
+        grouped.setdefault(name, []).append((a, b))
+    pages = []
+    for name, spans in grouped.items():
         secs = []
         for a, b in spans:
             ss_ = sections_in(lines, a, b)
@@ -187,23 +173,45 @@ def main():
                         secs[-1] = (t, secs[-1][1], j)
                     else:
                         secs.append((t, i, j))
-        print("| 區塊 | 程式位置 | 讀哪些資料 | 畫面元件 | 主要計算（函式：做什麼） |")
-        print("|---|---|---|---|---|")
+        out = []
         for t, i, j in secs:
-            text = "\n".join(lines[i - 1:j])
-            data, ui, calc = describe(text, app_defs, mod_defs)
-            print(f"| {t.replace('|', '／')} | {i}–{j} | {cell(data, 4)} | {'、'.join(ui) or '—'} | {cell(calc, 6)} |")
-        print()
-
+            data, ui, calc = describe("\n".join(lines[i - 1:j]), app_defs, mod_defs)
+            out.append({"title": t, "a": i, "b": j, "data": data, "ui": ui, "calc": calc})
+        pages.append({"name": name, "spans": spans, "sections": out})
+    modules = []
     for mod, path in MODULES.items():
         if mod not in mod_defs:
             continue
         n_lines = len(open(os.path.join(ROOT, path), encoding="utf-8").read().splitlines())
-        print(f"## {path}（{n_lines} 行，app.py 裡寫成 `{mod}.函式名`）\n")
+        funcs = [(fn, line, doc) for fn, (line, doc, _) in sorted(mod_defs[mod].items(), key=lambda x: x[1][0])
+                 if not fn.startswith("_") or doc]
+        modules.append({"mod": mod, "path": path, "lines": n_lines, "funcs": funcs})
+    return {"app_lines": len(lines), "pages": pages, "modules": modules}
+
+
+def main():
+    info = collect()
+    pages = info["pages"]
+    print(f"# 頁面怎麼做出來的\n")
+    print(f"自動產生：讀 `app.py`（{info['app_lines']:,} 行）與 `season_stats.py`、`stories.py`、`factcheck.py`，"
+          f"共 {len(pages)} 頁。每一頁列出它的每個區塊（網頁上看到的標題）在第幾行、讀哪些資料、"
+          "畫面上有哪些元件、用了哪些計算；函式的說明取自程式裡的 docstring（函式第一行的說明文字）。\n")
+    print("讀法：先找到網頁上的標題 → 看「程式位置」→ 在 VS Code 按 `Ctrl` + `G` 輸入行數就會跳到那裡。\n")
+    for p in pages:
+        rng = "、".join(f"{a}–{b}" for a, b in p["spans"])
+        print(f"## {p['name']}\n")
+        print(f"程式位置：`app.py` 第 {rng} 行。\n")
+        print("| 區塊 | 程式位置 | 讀哪些資料 | 畫面元件 | 主要計算（函式：做什麼） |")
+        print("|---|---|---|---|---|")
+        for s in p["sections"]:
+            print(f"| {s['title'].replace('|', '／')} | {s['a']}–{s['b']} | {cell(s['data'], 4)} | "
+                  f"{'、'.join(s['ui']) or '—'} | {cell(s['calc'], 6)} |")
+        print()
+    for m in info["modules"]:
+        print(f"## {m['path']}（{m['lines']} 行，app.py 裡寫成 `{m['mod']}.函式名`）\n")
         print("| 函式 | 行 | 做什麼 |\n|---|---|---|")
-        for fn, (line, doc, _) in sorted(mod_defs[mod].items(), key=lambda x: x[1][0]):
-            if not fn.startswith("_") or doc:
-                print(f"| `{fn}` | {line} | {doc or '—'} |")
+        for fn, line, doc in m["funcs"]:
+            print(f"| `{fn}` | {line} | {doc or '—'} |")
         print()
 
 
