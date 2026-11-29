@@ -317,6 +317,44 @@ def b2b_record(tg):
     return (b["wl"] == "W").mean(), len(b), (r["wl"] == "W").mean(), len(r)
 
 
+def beat_the_odds(preds, tg, close=5):
+    """比預期多贏（本季故事 11/28）：預測 vs 實際。對照冠軍故事「冠軍密碼」（冠軍最一致的是淨效率＝實力）。
+    preds＝recap_predictions（一場一列：home_abbr、away_abbr、p_home＝主隊勝率）；tg＝recap_team_games。
+    預期勝場＝這一隊每一場賽前的預測勝率加起來（例如 0.6＋0.3＋0.8＝1.7 場）；多贏＝實際勝場 − 預期勝場。
+    回傳 (每隊一列, 依把握度分組的猜對率)；資料不夠時回傳兩張空表格"""
+    if preds is None or preds.empty or tg is None or tg.empty:
+        return pd.DataFrame(), pd.DataFrame()
+    p = preds.dropna(subset=["home_abbr", "away_abbr"]).copy()
+    p["p_home"] = pd.to_numeric(p["p_home"], errors="coerce")
+    p = p.dropna(subset=["p_home"]).drop_duplicates("game_id")
+    # 一場拆成兩列：主隊拿 p_home，客隊拿 1 − p_home
+    two = pd.concat([
+        pd.DataFrame({"game_id": p["game_id"], "abbreviation": p["home_abbr"], "p_win": p["p_home"]}),
+        pd.DataFrame({"game_id": p["game_id"], "abbreviation": p["away_abbr"], "p_win": 1 - p["p_home"]}),
+    ])
+    d = tg[tg["season_type"] == "Regular Season"] if "season_type" in tg else tg
+    d = _num(d.dropna(subset=["wl"]), ["plus_minus"])[["game_id", "abbreviation", "wl", "plus_minus"]]
+    m = two.merge(d, on=["game_id", "abbreviation"], how="inner")      # 只留已經打完的比賽
+    if m.empty:
+        return pd.DataFrame(), pd.DataFrame()
+    m["win"] = (m["wl"] == "W").astype(int)
+    m["close"] = m["plus_minus"].abs() <= close                         # 5 分以內＝險勝或惜敗
+    m["close_win"] = m["close"] & (m["win"] == 1)
+    out = m.groupby("abbreviation").agg(
+        g=("win", "size"), act_w=("win", "sum"), exp_w=("p_win", "sum"),
+        close_w=("close_win", "sum"), close_g=("close", "sum")).reset_index()
+    out["diff"] = out["act_w"] - out["exp_w"]
+    out["close_l"] = out["close_g"] - out["close_w"]
+    # 模型準不準：每場只看主隊那一列（避免同一場算兩次），看好的一方有沒有贏
+    h = m.merge(p[["game_id", "home_abbr"]], left_on=["game_id", "abbreviation"], right_on=["game_id", "home_abbr"])
+    h["conf"] = h["p_win"].where(h["p_win"] >= 0.5, 1 - h["p_win"])     # 把握度：看好的一方的勝率
+    h["right"] = (h["p_win"] >= 0.5) == (h["win"] == 1)
+    h["band"] = pd.cut(h["conf"], [0.5, 0.6, 0.7, 1.0], labels=["五五波（50～60%）", "有點看好（60～70%）", "很看好（70% 以上）"],
+                       include_lowest=True)
+    cal = h.groupby("band", observed=False).agg(n=("right", "size"), acc=("right", "mean"), conf=("conf", "mean")).reset_index()
+    return out.sort_values("diff", ascending=False).reset_index(drop=True), cal
+
+
 def steady_scorers(pg, p, min_pts=18, min_gp=8):
     """穩定得分手（11/26）：夠格、場均 min_pts 分以上的主力，每場得分的起伏（標準差 ÷ 場均）與低迷場
     （不到自己場均六成）。對照冠軍故事「得分穩定度」。只看例行賽。"""

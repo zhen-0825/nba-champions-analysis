@@ -1177,6 +1177,12 @@ def cur_schedule(season):
     return df
 
 
+@st.cache_data(ttl=900, show_spinner="讀取本季預測紀錄中…")
+def cur_predictions(season):
+    """recap_predictions：每場比賽賽前存下的勝率（save_predictions.py 每天寫入）；表不存在時回傳空表格（11/28）"""
+    return _rf("recap_predictions", [("eq", "season", season)], ["game_date", "game_id"])
+
+
 @st.cache_data(ttl=3600, show_spinner="讀取歷屆冠軍的對照數字中…")
 def hist_table(name, order):
     """冠軍故事頁預先算好的彙總表（player_scoring_spread_mv、support_round_mv）；還沒建立時回傳空表格"""
@@ -1799,6 +1805,49 @@ if PAGE == "奪冠列車":
                     "賽程": La["abbreviation"].map(opp_txt)}),
                     num_cols=("列車第幾", "場數", "背靠背", "客場"), dot_col="球隊", colors=TEAM_COLORS)
                 st.caption("@＝客場。只有比賽日期，沒有飛行距離與時區；賽程表每天只存未來 7 天。")
+
+        # ===== 6. 比預期多贏（本季故事 2026-11-28）=====
+        O, CAL = ss.beat_the_odds(cur_predictions(S["season"]), S["tg"])
+        if O.empty:
+            section("6　比預期多贏：誰贏得比預測還多", anchor="train6")
+            st.info("讀不到本季的預測紀錄（recap_predictions）。請確認 Supabase 已執行 schema_predictions.sql，"
+                    "而且每天 15:30 的 daily_update.py 有跑完 save_predictions.py --backfill。")
+        else:
+            slot6 = section("6　比預期多贏：誰贏得比預測還多",
+                            "冠軍指數前 10 隊。預期勝場＝每一場賽前預測的勝率加起來（例如 60%＋30%＝0.9 場）；"
+                            "長條＝實際勝場 − 預期勝場。往右（紫色）＝比預測多贏、往左（灰色）＝比預測少贏。", anchor="train6")
+            O10 = T[["abbreviation", "champ_idx", "rk_net_rating"]].head(10).merge(O, on="abbreviation", how="inner")
+            # 長條旁只寫「+2.1」（短，不會被切掉）；實際／預期勝場寫在左邊的球隊名稱裡
+            st.plotly_chart(hbar([f"{zh(a)}（{int(w)} 勝／預期 {e:.1f}）" for a, w, e in
+                                  zip(O10["abbreviation"], O10["act_w"], O10["exp_w"])], O10["diff"],
+                                 [ACCENT if v > 0 else SEASON_GREY for v in O10["diff"]],
+                                 [f"{v:+.1f}" for v in O10["diff"]],
+                                 44 * len(O10) + 40, zero=True), width="stretch", config={"displayModeBar": False})
+            up = O.iloc[0]
+            lines = [f"全聯盟比預測多贏最多的是{zh(up['abbreviation'])}：實際 {int(up['act_w'])} 勝，預期 {up['exp_w']:.1f} 勝"
+                     f"（多 {up['diff']:.1f} 勝）；5 分以內的比賽 {int(up['close_w'])}-{int(up['close_l'])}"]
+            hi = CAL[CAL["n"] >= 10]   # 少於 10 場的把握度分組不寫（太少，猜對率起伏太大）
+            if len(hi):
+                b = hi.iloc[-1]
+                lines.append(f"預測本身準不準：{b['band']}的 {int(b['n'])} 場，看好的一方贏了 {b['acc']:.0%}"
+                             f"（預測說平均 {b['conf']:.0%}）；兩個數字越接近，代表預測的把握度越可信。")
+            rk_up = T.set_index("abbreviation")["rk_net_rating"].get(up["abbreviation"])
+            insight(lines, where=slot6, check=(
+                f"冠軍故事「冠軍密碼」：歷屆冠軍最一致的特徵是淨效率（排名中位數第 {CP['rk_net_rating'].median():.0f} 名），"
+                "靠的是每一場都打贏對手的實力，不是險勝累積出來的戰績。"
+                + (f"本季比預期多贏最多的{zh(up['abbreviation'])}，淨效率聯盟第 {int(rk_up)}。" if pd.notna(rk_up) else "")
+                + "多贏的勝場常來自 5 分以內的比賽，這種比賽輸贏起伏大，之後不一定延續。"))
+            to_story("冠軍密碼", "train_to_code")
+            with st.expander(f"全部 {len(O)} 隊：預測 vs 實際"):
+                nice_table(pd.DataFrame({
+                    "球隊": [zh(a) for a in O["abbreviation"]], "_key": O["abbreviation"],
+                    "已打": O["g"].astype(int), "實際勝場": O["act_w"].astype(int),
+                    "預期勝場": [f"{v:.1f}" for v in O["exp_w"]], "多贏（勝）": [f"{v:+.1f}" for v in O["diff"]],
+                    "5 分以內": [f"{int(w)}-{int(l)}" for w, l in zip(O["close_w"], O["close_l"])]}),
+                    num_cols=("已打", "實際勝場", "預期勝場", "多贏（勝）"), signed_cols=("多贏（勝）",),
+                    dot_col="球隊", colors=TEAM_COLORS)
+                st.caption("只算有存下預測、而且已經打完的例行賽；預測包含比賽前存下的與事後回推的。"
+                           "5 分以內＝最後分差 5 分以內的比賽（勝-敗）。")
 
 # ---------- 焦點人物：本季誰最值得看？（2026-11-23 改版新頁）----------
 if PAGE == "焦點人物":
