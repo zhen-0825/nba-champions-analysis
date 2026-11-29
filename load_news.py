@@ -110,7 +110,7 @@ def parse_rss(xml_bytes, source, names=()):
 # ---------------------------------------------------------------------
 # 1b. YouTube 影片標題與說明（YouTube Data API v3，免費額度一天 10,000 單位；這裡一天約用 200）
 # ---------------------------------------------------------------------
-def youtube_items(key, names=(), per_channel=15):
+def youtube_items(key, names=(), per_channel=50, pages=1):
     import json
     import urllib.parse
 
@@ -128,7 +128,16 @@ def youtube_items(key, names=(), per_channel=15):
             cid = found[0]["snippet"]["channelId"]
             title_ch = found[0]["snippet"]["channelTitle"]
             uploads = "UU" + cid[2:]                       # 每個頻道的「所有上傳影片」清單
-            items = api("playlistItems", part="snippet", playlistId=uploads, maxResults=per_channel).get("items", [])
+            items, token = [], None
+            for _ in range(max(1, pages)):                 # 一頁最多 50 支；要補舊影片就多抓幾頁
+                q = {"part": "snippet", "playlistId": uploads, "maxResults": per_channel}
+                if token:
+                    q["pageToken"] = token
+                res = api("playlistItems", **q)
+                items += res.get("items", [])
+                token = res.get("nextPageToken")
+                if not token:
+                    break
             for it in items:
                 sn = it["snippet"]
                 vid = sn.get("resourceId", {}).get("videoId")
@@ -188,14 +197,14 @@ def latest_report():
 
 PLAYER_RE = re.compile(r"([A-Z][A-Za-z'\.\-]+(?:\s(?:Jr\.|Sr\.|II|III|IV|[A-Z][A-Za-z'\.\-]+))*),\s"
                        r"([A-Z][A-Za-z'\.\-]+(?:\s[A-Z][A-Za-z'\.\-]+)*)\s(" + "|".join(STATUSES) + r")\b\s*(.*)")
-DATE_RE = re.compile(r"\b(\d{2}/\d{2}/\d{4})\b")
+DATE_RE = re.compile(r"\b(\d{2}/\d{2}/(?:\d{4}|\d{2}))\b")
 MATCH_RE = re.compile(r"\b([A-Z]{2,3})@([A-Z]{2,3})\b")
 
 
-def parse_injury_text(text, report_time=""):
+def parse_injury_text(text, report_time="", default_day=None):
     """傷病報告的文字 → 表格。報告一列是：日期、時間、對戰、球隊、球員（姓, 名）、狀態、原因；
     日期／對戰／球隊只在每組第一列出現，所以一路記住「目前是哪一組」"""
-    rows, day, match, team = [], None, "", None
+    rows, day, match, team = [], default_day, "", None
     teams_sorted = sorted(FULL_TO_ABBR, key=len, reverse=True)
     for raw in text.splitlines():
         line = " ".join(raw.split())
@@ -203,7 +212,8 @@ def parse_injury_text(text, report_time=""):
             continue
         m = DATE_RE.search(line)
         if m:
-            day = datetime.strptime(m.group(1), "%m/%d/%Y").strftime("%Y-%m-%d")
+            fmt = "%m/%d/%Y" if len(m.group(1)) == 10 else "%m/%d/%y"
+            day = datetime.strptime(m.group(1), fmt).strftime("%Y-%m-%d")
         m = MATCH_RE.search(line)
         if m:
             match = m.group(0)
@@ -227,9 +237,46 @@ def parse_injury_text(text, report_time=""):
     return df
 
 
-def pdf_text(data):
+def pdf_text(data, layout=True):
     from pypdf import PdfReader
-    return "\n".join((pg.extract_text() or "") for pg in PdfReader(io.BytesIO(data)).pages)
+    out = []
+    for pg in PdfReader(io.BytesIO(data)).pages:
+        try:
+            out.append(pg.extract_text(extraction_mode="layout") if layout else pg.extract_text())
+        except TypeError:          # 舊版 pypdf 沒有 layout 模式
+            out.append(pg.extract_text())
+    return "\n".join(x or "" for x in out)
+
+
+def parse_pdf(data, t):
+    """兩種讀法都試，取讀到比較多球員的那一種"""
+    best = pd.DataFrame()
+    for layout in (True, False):
+        try:
+            df = parse_injury_text(pdf_text(data, layout), f"{t:%Y-%m-%d %I:%M%p} ET", f"{t:%Y-%m-%d}")
+        except Exception:
+            continue
+        if len(df) > len(best):
+            best = df
+    return best
+
+
+def report_on(day):
+    """某一天賽前的傷病報告（從晚上 8 點往前找到下午 1 點），回傳 (時間, PDF)"""
+    base = datetime.strptime(day, "%Y-%m-%d").replace(hour=20, minute=0)
+    seen = set()
+    for t, url in report_urls(base, back_hours=7):
+        if url in seen:
+            continue
+        seen.add(url)
+        try:
+            data = fetch(url, timeout=10)
+            if data[:4] == b"%PDF":
+                return t, data
+        except Exception:
+            pass
+        time.sleep(0.2)
+    return None, None
 
 
 # ---------------------------------------------------------------------
@@ -258,6 +305,11 @@ def season_player_names(client):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--backfill-injuries", metavar="YYYY-MM-DD",
+                    help="從這一天到昨天，每天抓一份賽前傷病報告（第一次補資料用）")
+    ap.add_argument("--youtube-pages", type=int, default=1,
+                    help="每個 YouTube 頻道抓幾頁（一頁 50 支）；補舊影片用 10")
+    ap.add_argument("--dump-injury", action="store_true", help="把最新一份傷病報告的文字存成 injury_text.txt（除錯用）")
     args = ap.parse_args()
     client = None
     if not args.dry_run:
@@ -286,19 +338,45 @@ def main():
     if not yt_key:
         print("  .env 裡沒有 YOUTUBE_API_KEY，略過（申請方法見 README）")
     else:
-        yt = youtube_items(yt_key, names)
+        yt = youtube_items(yt_key, names, pages=args.youtube_pages)
         if args.dry_run:
             print(yt[["published_at", "source", "title"]].head(5).to_string(index=False) if len(yt) else "  沒有影片")
         elif len(yt):
             upsert(client, "news_items", yt, "id")
 
     print("== 官方傷病報告 ==")
+    if args.backfill_injuries:
+        d0 = datetime.strptime(args.backfill_injuries, "%Y-%m-%d")
+        d1 = et_now() - timedelta(days=1)
+        total = 0
+        while d0.date() <= d1.date():
+            day = f"{d0:%Y-%m-%d}"
+            t, data = report_on(day)
+            if data is None:
+                print(f"  {day}：找不到（可能沒有比賽）")
+            else:
+                try:
+                    df = parse_pdf(data, t)
+                    total += len(df)
+                    print(f"  {day}：{t:%I:%M%p} ET 的報告，{len(df)} 位球員")
+                    if not args.dry_run and len(df):
+                        upsert(client, "injury_reports", df, "game_date,team_abbr,player_name")
+                except ImportError:
+                    print("  需要 pypdf：請執行 pip install pypdf")
+                    break
+            d0 += timedelta(days=1)
+        print(f"  補抓完成，共 {total} 筆")
+        return
     try:
         t, data = latest_report()
         if data is None:
             print("  最近 30 小時找不到傷病報告（可能是休賽日），略過")
         else:
-            df = parse_injury_text(pdf_text(data), f"{t:%Y-%m-%d %I:%M%p} ET")
+            if args.dump_injury:
+                with open("injury_text.txt", "w", encoding="utf-8") as f:
+                    f.write("=== layout ===\n" + pdf_text(data, True) + "\n=== plain ===\n" + pdf_text(data, False))
+                print("  已存成 injury_text.txt")
+            df = parse_pdf(data, t)
             print(f"  {t:%m/%d %I:%M%p} ET 的報告：{len(df)} 位球員")
             if args.dry_run:
                 print(df.head(8).to_string(index=False))
