@@ -1363,7 +1363,8 @@ def story_block(sty):
 
 
 # ---------- 新聞與傷病（2026-11-29）：load_news.py 每天寫入 news_items、injury_reports ----------
-def _plain(x):
+def _name_key(x):
+    """球員名字比對用：去掉重音、轉小寫（Dončić → doncic）。不能叫 _plain：那個名字是第 363 行「拿掉 HTML 標籤」用的"""
     import unicodedata
     return "".join(c for c in unicodedata.normalize("NFKD", str(x)) if not unicodedata.combining(c)).lower()
 
@@ -1400,7 +1401,7 @@ def news_panel(teams=(), player=None, n=5):
     if not inj.empty:
         i_ = inj[inj["team_abbr"].isin(teams) & (inj["status"] != "Available")]
         if player:
-            mine = inj[inj["player_name"].map(_plain) == _plain(player)]
+            mine = inj[inj["player_name"].map(_name_key) == _name_key(player)]
             if len(mine):
                 r = mine.iloc[0]
                 st.markdown(f"**{player} 的狀態**：{r['status']}（{r['reason']}），{r['game_date']:%m/%d} 的比賽")
@@ -1417,9 +1418,9 @@ def news_panel(teams=(), player=None, n=5):
     if not news.empty:
         hit = pd.Series(False, index=news.index)
         if player:
-            p_ = _plain(player)
-            hit |= news["players"].fillna("").map(_plain).str.contains(p_, regex=False)
-            hit |= news["title"].fillna("").map(_plain).str.contains(p_, regex=False)
+            p_ = _name_key(player)
+            hit |= news["players"].fillna("").map(_name_key).str.contains(p_, regex=False)
+            hit |= news["title"].fillna("").map(_name_key).str.contains(p_, regex=False)
         if teams:
             hit |= news["teams"].fillna("").map(lambda s_: bool(set(s_.split(",")) & set(teams)))
         sel = news[hit].head(n)
