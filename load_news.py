@@ -1,0 +1,255 @@
+"""
+新聞與傷病：每天抓一次，寫進 Supabase（2026-11-29）
+
+  news_items      ESPN NBA 新聞 RSS（標題、官方摘要、連結），自動標出提到哪些球隊、球員
+  injury_reports  NBA 官方傷病報告（PDF，每 15 分鐘一份），存最新一份裡每位球員的狀態
+
+平常由 daily_update.py 自動執行；也可以手動：
+  python load_news.py            正式更新
+  python load_news.py --dry-run  試跑：只抓資料、印出前幾筆，不寫進資料庫
+
+需要先在 Supabase 的 SQL Editor 執行過 schema_news.sql；傷病報告需要 pypdf（pip install pypdf）
+著作權：新聞只存標題、RSS 裡官方提供的摘要和連結，網站上點連結去看原文。
+"""
+
+import argparse
+import hashlib
+import io
+import re
+import time
+import urllib.request
+import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+
+import pandas as pd
+
+RSS_FEEDS = [("ESPN", "https://www.espn.com/espn/rss/nba/news")]
+INJURY_URL = "https://ak-static.cms.nba.com/referee/injury/Injury-Report_{d}_{t}.pdf"
+UA = {"User-Agent": "Mozilla/5.0 (nba-champions-analysis personal project)"}
+
+# 球隊：縮寫 →（官方全名, 新聞裡常見的叫法）
+TEAMS = {
+    "ATL": ("Atlanta Hawks", ["Hawks"]), "BOS": ("Boston Celtics", ["Celtics"]),
+    "BKN": ("Brooklyn Nets", ["Nets"]), "CHA": ("Charlotte Hornets", ["Hornets"]),
+    "CHI": ("Chicago Bulls", ["Bulls"]), "CLE": ("Cleveland Cavaliers", ["Cavaliers", "Cavs"]),
+    "DAL": ("Dallas Mavericks", ["Mavericks", "Mavs"]), "DEN": ("Denver Nuggets", ["Nuggets"]),
+    "DET": ("Detroit Pistons", ["Pistons"]), "GSW": ("Golden State Warriors", ["Warriors"]),
+    "HOU": ("Houston Rockets", ["Rockets"]), "IND": ("Indiana Pacers", ["Pacers"]),
+    "LAC": ("LA Clippers", ["Clippers"]), "LAL": ("Los Angeles Lakers", ["Lakers"]),
+    "MEM": ("Memphis Grizzlies", ["Grizzlies"]), "MIA": ("Miami Heat", ["Heat"]),
+    "MIL": ("Milwaukee Bucks", ["Bucks"]), "MIN": ("Minnesota Timberwolves", ["Timberwolves", "Wolves"]),
+    "NOP": ("New Orleans Pelicans", ["Pelicans"]), "NYK": ("New York Knicks", ["Knicks"]),
+    "OKC": ("Oklahoma City Thunder", ["Thunder"]), "ORL": ("Orlando Magic", ["Magic"]),
+    "PHI": ("Philadelphia 76ers", ["76ers", "Sixers"]), "PHX": ("Phoenix Suns", ["Suns"]),
+    "POR": ("Portland Trail Blazers", ["Trail Blazers", "Blazers"]), "SAC": ("Sacramento Kings", ["Kings"]),
+    "SAS": ("San Antonio Spurs", ["Spurs"]), "TOR": ("Toronto Raptors", ["Raptors"]),
+    "UTA": ("Utah Jazz", ["Jazz"]), "WAS": ("Washington Wizards", ["Wizards"]),
+}
+FULL_TO_ABBR = {full: ab for ab, (full, _) in TEAMS.items()}
+FULL_TO_ABBR["Los Angeles Clippers"] = "LAC"
+STATUSES = ["Out", "Doubtful", "Questionable", "Probable", "Available"]
+
+
+def fetch(url, timeout=20):
+    req = urllib.request.Request(url, headers=UA)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+# ---------------------------------------------------------------------
+# 1. 新聞（RSS）
+# ---------------------------------------------------------------------
+def tag_teams(text):
+    out = []
+    for ab, (full, nicks) in TEAMS.items():
+        if full in text or any(re.search(rf"\b{re.escape(n)}\b", text) for n in nicks):
+            out.append(ab)
+    return out
+
+
+def plain(s):
+    """去掉重音符號：Dončić → Doncic（新聞常不打重音）"""
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFKD", str(s)) if not unicodedata.combining(c))
+
+
+def tag_players(text, names):
+    """names：本季球員全名清單；只標出全名出現在文字裡的人（避免同姓認錯）；存資料庫裡的寫法"""
+    t = plain(text)
+    return [n for n in names if len(n) > 5 and plain(n) in t]
+
+
+def parse_rss(xml_bytes, source, names=()):
+    """RSS → 表格（id, source, published_at, title, summary, link, teams, players）"""
+    root = ET.fromstring(xml_bytes)
+    rows = []
+    for it in root.iter("item"):
+        title = (it.findtext("title") or "").strip()
+        link = (it.findtext("link") or "").strip()
+        desc = re.sub(r"<[^>]+>", "", it.findtext("description") or "").strip()
+        if not title or not link:
+            continue
+        try:
+            pub = parsedate_to_datetime(it.findtext("pubDate")).astimezone(timezone.utc).isoformat()
+        except Exception:
+            pub = datetime.now(timezone.utc).isoformat()
+        text = f"{title} {desc}"
+        rows.append({"id": hashlib.md5(link.encode()).hexdigest(), "source": source, "published_at": pub,
+                     "title": title, "summary": desc[:400], "link": link,
+                     "teams": ",".join(tag_teams(text)), "players": "|".join(tag_players(text, names))})
+    return pd.DataFrame(rows)
+
+
+# ---------------------------------------------------------------------
+# 2. 官方傷病報告（PDF）
+# ---------------------------------------------------------------------
+def et_now():
+    """美東時間（11 月～3 月是 UTC−5，其他月份 UTC−4；能用 zoneinfo 就用）"""
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.now(ZoneInfo("America/New_York")).replace(tzinfo=None)
+    except Exception:
+        now = datetime.now(timezone.utc)
+        off = 5 if now.month in (11, 12, 1, 2, 3) else 4
+        return (now - timedelta(hours=off)).replace(tzinfo=None)
+
+
+def report_urls(now, back_hours=30):
+    """從現在往回，每 15 分鐘一份；官方檔名有兩種寫法（05_00PM 和舊的 05PM）"""
+    t = now.replace(minute=now.minute - now.minute % 15, second=0, microsecond=0)
+    for _ in range(back_hours * 4):
+        hh = t.strftime("%I")
+        ap = t.strftime("%p")
+        d = t.strftime("%Y-%m-%d")
+        yield t, INJURY_URL.format(d=d, t=f"{hh}_{t:%M}{ap}")
+        if t.minute == 0:
+            yield t, INJURY_URL.format(d=d, t=f"{hh}{ap}")
+        t -= timedelta(minutes=15)
+
+
+def latest_report():
+    """找最新一份傷病報告，回傳 (時間, PDF 內容)；找不到回傳 (None, None)"""
+    for t, url in report_urls(et_now()):
+        try:
+            data = fetch(url, timeout=10)
+            if data[:4] == b"%PDF":
+                return t, data
+        except Exception:
+            pass
+        time.sleep(0.2)
+    return None, None
+
+
+PLAYER_RE = re.compile(r"([A-Z][A-Za-z'\.\-]+(?:\s(?:Jr\.|Sr\.|II|III|IV|[A-Z][A-Za-z'\.\-]+))*),\s"
+                       r"([A-Z][A-Za-z'\.\-]+(?:\s[A-Z][A-Za-z'\.\-]+)*)\s(" + "|".join(STATUSES) + r")\b\s*(.*)")
+DATE_RE = re.compile(r"\b(\d{2}/\d{2}/\d{4})\b")
+MATCH_RE = re.compile(r"\b([A-Z]{2,3})@([A-Z]{2,3})\b")
+
+
+def parse_injury_text(text, report_time=""):
+    """傷病報告的文字 → 表格。報告一列是：日期、時間、對戰、球隊、球員（姓, 名）、狀態、原因；
+    日期／對戰／球隊只在每組第一列出現，所以一路記住「目前是哪一組」"""
+    rows, day, match, team = [], None, "", None
+    teams_sorted = sorted(FULL_TO_ABBR, key=len, reverse=True)
+    for raw in text.splitlines():
+        line = " ".join(raw.split())
+        if not line or line.startswith("Injury Report:") or line.startswith("Page "):
+            continue
+        m = DATE_RE.search(line)
+        if m:
+            day = datetime.strptime(m.group(1), "%m/%d/%Y").strftime("%Y-%m-%d")
+        m = MATCH_RE.search(line)
+        if m:
+            match = m.group(0)
+        for full in teams_sorted:
+            if full in line:
+                team = FULL_TO_ABBR[full]
+                line = line.split(full, 1)[1].strip()
+                break
+        p = PLAYER_RE.search(line)
+        if p and team and day:
+            last, first, status, reason = p.groups()
+            rows.append({"game_date": day, "team_abbr": team, "player_name": f"{first} {last}",
+                         "matchup": match, "status": status, "reason": reason.strip(), "report_time": report_time})
+        elif rows and not p and not m and line and not DATE_RE.search(line) and "NOT YET SUBMITTED" not in line:
+            # 原因太長會換行，接到上一位球員後面
+            if len(rows[-1]["reason"]) < 120 and not line.endswith(("(ET)", "Status", "Reason")):
+                rows[-1]["reason"] = (rows[-1]["reason"] + " " + line).strip()
+    df = pd.DataFrame(rows)
+    if not df.empty:
+        df = df.drop_duplicates(["game_date", "team_abbr", "player_name"], keep="last")
+    return df
+
+
+def pdf_text(data):
+    from pypdf import PdfReader
+    return "\n".join((pg.extract_text() or "") for pg in PdfReader(io.BytesIO(data)).pages)
+
+
+# ---------------------------------------------------------------------
+def season_player_names(client):
+    """本季球員全名（標記新聞提到誰用）"""
+    if client is None:
+        return []
+    try:
+        s = client.table("recap_team_games").select("season").order("season", desc=True).limit(1).execute().data
+        if not s:
+            return []
+        names, start = set(), 0
+        while True:
+            part = (client.table("recap_player_season").select("player_name").eq("season", s[0]["season"])
+                    .range(start, start + 999).execute().data)
+            names |= {r["player_name"] for r in part if r.get("player_name")}
+            if len(part) < 1000:
+                break
+            start += 1000
+        return sorted(names)
+    except Exception as e:
+        print(f"    讀不到球員名單（{type(e).__name__}），新聞先不標球員")
+        return []
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dry-run", action="store_true")
+    args = ap.parse_args()
+    client = None
+    if not args.dry_run:
+        from load_to_supabase import connect
+        client = connect()
+    from load_to_supabase import upsert
+
+    print("== 新聞（RSS）==")
+    names = season_player_names(client)
+    for source, url in RSS_FEEDS:
+        try:
+            df = parse_rss(fetch(url), source, names)
+            print(f"  {source}：{len(df)} 則")
+            if args.dry_run:
+                print(df[["published_at", "title", "teams"]].head(5).to_string(index=False))
+            elif len(df):
+                upsert(client, "news_items", df, "id")
+        except Exception as e:
+            print(f"  {source} 失敗：{type(e).__name__} {e}")
+
+    print("== 官方傷病報告 ==")
+    try:
+        t, data = latest_report()
+        if data is None:
+            print("  最近 30 小時找不到傷病報告（可能是休賽日），略過")
+        else:
+            df = parse_injury_text(pdf_text(data), f"{t:%Y-%m-%d %I:%M%p} ET")
+            print(f"  {t:%m/%d %I:%M%p} ET 的報告：{len(df)} 位球員")
+            if args.dry_run:
+                print(df.head(8).to_string(index=False))
+            elif len(df):
+                upsert(client, "injury_reports", df, "game_date,team_abbr,player_name")
+    except ImportError:
+        print("  需要 pypdf：請執行 pip install pypdf")
+    except Exception as e:
+        print(f"  傷病報告失敗：{type(e).__name__} {e}")
+
+
+if __name__ == "__main__":
+    main()
