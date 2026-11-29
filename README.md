@@ -55,3 +55,17 @@ Streamlit 網頁：球季趨勢、球隊 × 球季交叉分析、冠軍球季比
 4. 開啟網頁：`streamlit run app.py`
 
 資料來源：NBA 官方數據（nba_api）
+
+## 新聞、傷病與數據查核（2026-11-29）
+
+- `load_news.py`（每日更新會自動跑）：ESPN NBA 新聞 RSS、YouTube 頻道影片標題、NBA 官方傷病報告 → `news_items`、`injury_reports`
+- 第一次使用：Supabase SQL Editor 執行 `schema_news.sql`；`pip install pypdf`
+- `factcheck.py`：從新聞與影片標題挑出「某人 40 分」「七連敗」這類數字說法，用逐場數據核對；也回顧一週前的「爆發中」「近況變好」現在還成不成立
+- 新聞只存標題、官方摘要和連結，網站上點連結看原文
+
+### YouTube API 金鑰（免費）
+1. 到 https://console.cloud.google.com/ 用 Google 帳號登入，建立一個專案
+2. 「API 和服務」→「程式庫」→ 搜尋 **YouTube Data API v3** → 啟用
+3. 「API 和服務」→「憑證」→「建立憑證」→「API 金鑰」，複製金鑰
+4. 在電腦的 `.env` 加一行：`YOUTUBE_API_KEY=你的金鑰`（`.env` 不會上傳到 GitHub）
+5. 想追蹤的頻道改 `load_news.py` 最上面的 `YT_CHANNELS`

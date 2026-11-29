@@ -19,6 +19,7 @@ import streamlit as st
 
 import season_stats as ss   # 本季數據的計算（奪冠列車、焦點人物、首頁本季故事）
 import stories as sto       # 故事產生器：比賽故事、球員專題、球隊專題（2026-11-29，參考 YouTuber 的分析寫法）
+import factcheck as fc      # 數據查核：新聞與影片標題裡的數字對不對、一週前的判斷還成不成立（2026-11-29）
 
 # =====================================================================
 # 設定區
@@ -3317,6 +3318,54 @@ if PAGE == "每日戰報":
             except Exception as e:      # 故事寫不出來不能拖垮整頁
                 st.caption(f"這場的故事暫時寫不出來（{type(e).__name__}）。")
             news_panel(list(today[today["game_id"] == gsel]["abbreviation"]))
+
+        # ---- 數據查核（2026-11-29）：新聞、影片標題裡的數字對不對；一週前的判斷還成不成立 ----
+        section("數據查核", "新聞和 YouTube 影片標題裡寫的數字，拿資料庫的逐場數據核對；也回頭檢查網站一週前的判斷")
+        pg_all = cur_player_games(season)
+        news_all = load_news(days=4)
+        if news_all.empty:
+            st.caption("還沒有新聞資料：先在 Supabase 執行 schema_news.sql，再執行 python load_news.py。")
+        elif not pg_all.empty:
+            names_all = sorted(pg_all["player_name"].dropna().unique())
+            try:
+                chk = fc.check_claims(news_all, pg_all, tg, names_all, zh)
+            except Exception as e:
+                chk = pd.DataFrame()
+                st.caption(f"查核暫時算不出來（{type(e).__name__}）。")
+            if chk.empty:
+                st.caption("最近 4 天的新聞和影片標題裡，沒有可以用數字核對的說法（例如「某人 40 分」「七連敗」）。")
+            else:
+                ok_n, ng_n = int((chk["結果"] == "✓").sum()), int((chk["結果"] == "✗").sum())
+                st.markdown(f"最近 4 天抓到 **{len(chk)}** 個可以核對的說法：正確 **{ok_n}**、不符 **{ng_n}**、"
+                            f"查不到 {len(chk) - ok_n - ng_n}。")
+                st.dataframe(chk.drop(columns=["_link"]), hide_index=True, width="stretch",
+                             column_config={"標題": st.column_config.TextColumn(width="large")})
+                st.caption("✓＝資料庫裡找得到一樣的數字；✗＝數字不一樣（可能是標題寫錯、或寫的是別場）；"
+                           "？＝那幾天的逐場數據裡找不到他。只核對數字，不核對觀點。")
+        with fold("回顧一週前的判斷：當時說的，現在還成立嗎？"):
+            try:
+                hr, cut = fc.hot_review(pg_all, tg)
+                trv, _ = fc.trend_review(tg)
+            except Exception as e:
+                hr, trv, cut = pd.DataFrame(), pd.DataFrame(), None
+                st.caption(f"回顧暫時算不出來（{type(e).__name__}）。")
+            if len(hr):
+                st.markdown(f"**一週前（{cut:%m/%d}）的「爆發中」前 5 名，這一週呢？**")
+                st.dataframe(pd.DataFrame({
+                    "球員": [f"{n}（{zh(a)}）" for n, a in zip(hr["player_name"], hr["abbreviation"])],
+                    "當時本季平均": hr["pts_avg"].round(1), "當時最近 5 場": hr["pts_l5"].round(1),
+                    "這一週平均": hr["pts_week"].round(1), "這一週場數": hr["g_week"], "結果": hr["verdict"]}),
+                    hide_index=True, width="stretch")
+                k = int((hr["verdict"] == "還在爆發").sum())
+                st.caption(f"{len(hr)} 位裡有 {k} 位還在爆發。短期爆發常常會回到平常水準（統計上叫「均值回歸」："
+                           "特別好的幾場之後，下一段通常比較接近他的平均）。")
+            if len(trv):
+                st.markdown("**一週前「近況變好」前 5 隊，這一週呢？**")
+                st.dataframe(pd.DataFrame({
+                    "球隊": [zh(a) for a in trv["abbreviation"]], "當時整季淨勝": trv["margin"].round(1),
+                    "當時最近 10 場": trv["margin_l10"].round(1), "這一週戰績": trv["week"],
+                    "這一週淨勝": trv["margin_week"].round(1), "結果": trv["verdict"]}),
+                    hide_index=True, width="stretch")
             if flow_d.empty:
                 st.caption("「轉折」「關鍵時刻」需要逐回合紀錄：請執行 python load_pbp.py --all。")
 

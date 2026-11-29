@@ -1,7 +1,7 @@
 """
 新聞與傷病：每天抓一次，寫進 Supabase（2026-11-29）
 
-  news_items      ESPN NBA 新聞 RSS（標題、官方摘要、連結），自動標出提到哪些球隊、球員
+  news_items      ESPN NBA 新聞 RSS＋YouTube 頻道的影片標題（標題、摘要、連結），自動標出提到哪些球隊、球員
   injury_reports  NBA 官方傷病報告（PDF，每 15 分鐘一份），存最新一份裡每位球員的狀態
 
 平常由 daily_update.py 自動執行；也可以手動：
@@ -25,6 +25,9 @@ from email.utils import parsedate_to_datetime
 import pandas as pd
 
 RSS_FEEDS = [("ESPN", "https://www.espn.com/espn/rss/nba/news")]
+# YouTube 頻道（照頻道名稱搜尋）；需要 .env 裡的 YOUTUBE_API_KEY，沒有就略過
+YT_CHANNELS = ["NBA畫上星號", "Sky's NBA talk"]
+YT_API = "https://www.googleapis.com/youtube/v3/"
 INJURY_URL = "https://ak-static.cms.nba.com/referee/injury/Injury-Report_{d}_{t}.pdf"
 UA = {"User-Agent": "Mozilla/5.0 (nba-champions-analysis personal project)"}
 
@@ -61,7 +64,8 @@ def fetch(url, timeout=20):
 # 1. 新聞（RSS）
 # ---------------------------------------------------------------------
 def tag_teams(text):
-    out = []
+    from factcheck import ZH_TEAM
+    out = [ab for k, ab in ZH_TEAM.items() if k in text]
     for ab, (full, nicks) in TEAMS.items():
         if full in text or any(re.search(rf"\b{re.escape(n)}\b", text) for n in nicks):
             out.append(ab)
@@ -77,7 +81,9 @@ def plain(s):
 def tag_players(text, names):
     """names：本季球員全名清單；只標出全名出現在文字裡的人（避免同姓認錯）；存資料庫裡的寫法"""
     t = plain(text)
-    return [n for n in names if len(n) > 5 and plain(n) in t]
+    from factcheck import find_players
+    found = [n for n in names if len(n) > 5 and plain(n) in t]
+    return list(dict.fromkeys(found + [n for _, n in find_players(text, names)]))
 
 
 def parse_rss(xml_bytes, source, names=()):
@@ -98,6 +104,45 @@ def parse_rss(xml_bytes, source, names=()):
         rows.append({"id": hashlib.md5(link.encode()).hexdigest(), "source": source, "published_at": pub,
                      "title": title, "summary": desc[:400], "link": link,
                      "teams": ",".join(tag_teams(text)), "players": "|".join(tag_players(text, names))})
+    return pd.DataFrame(rows)
+
+
+# ---------------------------------------------------------------------
+# 1b. YouTube 影片標題與說明（YouTube Data API v3，免費額度一天 10,000 單位；這裡一天約用 200）
+# ---------------------------------------------------------------------
+def youtube_items(key, names=(), per_channel=15):
+    import json
+    import urllib.parse
+
+    def api(path, **q):
+        q["key"] = key
+        return json.loads(fetch(YT_API + path + "?" + urllib.parse.urlencode(q)))
+
+    rows = []
+    for ch in YT_CHANNELS:
+        try:
+            found = api("search", part="snippet", q=ch, type="channel", maxResults=1).get("items", [])
+            if not found:
+                print(f"  YouTube 找不到頻道：{ch}")
+                continue
+            cid = found[0]["snippet"]["channelId"]
+            title_ch = found[0]["snippet"]["channelTitle"]
+            uploads = "UU" + cid[2:]                       # 每個頻道的「所有上傳影片」清單
+            items = api("playlistItems", part="snippet", playlistId=uploads, maxResults=per_channel).get("items", [])
+            for it in items:
+                sn = it["snippet"]
+                vid = sn.get("resourceId", {}).get("videoId")
+                if not vid:
+                    continue
+                link = f"https://www.youtube.com/watch?v={vid}"
+                desc = (sn.get("description") or "").split("\n")[0][:300]     # 只取說明第一行
+                text = f"{sn.get('title', '')} {desc}"
+                rows.append({"id": hashlib.md5(link.encode()).hexdigest(), "source": f"YouTube｜{title_ch}",
+                             "published_at": sn.get("publishedAt"), "title": sn.get("title", ""), "summary": desc,
+                             "link": link, "teams": ",".join(tag_teams(text)), "players": "|".join(tag_players(text, names))})
+            print(f"  YouTube {title_ch}：{len(items)} 支影片")
+        except Exception as e:
+            print(f"  YouTube {ch} 失敗：{type(e).__name__} {e}")
     return pd.DataFrame(rows)
 
 
@@ -232,6 +277,20 @@ def main():
                 upsert(client, "news_items", df, "id")
         except Exception as e:
             print(f"  {source} 失敗：{type(e).__name__} {e}")
+
+    print("== YouTube ==")
+    import os
+    from dotenv import load_dotenv
+    load_dotenv()
+    yt_key = os.getenv("YOUTUBE_API_KEY")
+    if not yt_key:
+        print("  .env 裡沒有 YOUTUBE_API_KEY，略過（申請方法見 README）")
+    else:
+        yt = youtube_items(yt_key, names)
+        if args.dry_run:
+            print(yt[["published_at", "source", "title"]].head(5).to_string(index=False) if len(yt) else "  沒有影片")
+        elif len(yt):
+            upsert(client, "news_items", yt, "id")
 
     print("== 官方傷病報告 ==")
     try:
