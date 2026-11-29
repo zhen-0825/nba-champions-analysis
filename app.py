@@ -18,6 +18,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 import season_stats as ss   # 本季數據的計算（奪冠列車、焦點人物、首頁本季故事）
+import stories as sto       # 故事產生器：比賽故事、球員專題、球隊專題（2026-11-29，參考 YouTuber 的分析寫法）
 
 # =====================================================================
 # 設定區
@@ -1328,6 +1329,32 @@ def team_strengths(row, n=2):
     return r[:n], r[-n:][::-1]
 
 
+STORY_CSS = """<style>
+.story { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 18px 22px; margin: 6px 0 14px 0; }
+.story .kick { color: #6d28d9; font-weight: 800; font-size: 0.78rem; letter-spacing: 0.08em; }
+.story h2 { font-size: 1.32rem; font-weight: 900; color: var(--ink); margin: 4px 0 6px 0; line-height: 1.4; }
+.story .dek { color: var(--muted); font-size: 0.84rem; margin-bottom: 4px; }
+.story h4 { font-size: 1rem; font-weight: 800; color: var(--ink); margin: 16px 0 4px 0; padding-left: 9px; border-left: 4px solid #6d28d9; }
+.story p { color: var(--ink-2); font-size: 0.95rem; line-height: 1.85; margin: 2px 0; }
+.story p b { color: var(--ink); }
+</style>"""
+
+
+def story_block(sty):
+    """畫一則故事（stories.py 產生）：標題＝數字＋問題，下面每一段回答一個問題"""
+    if not sty:
+        return
+    html = (STORY_CSS + f'<div class="story"><div class="kick">{sty["kicker"]}</div><h2>{sty["title"]}</h2>'
+            f'<div class="dek">{sty["dek"]}</div>')
+    for i, sec in enumerate(sty["sections"], 1):
+        html += f'<h4>{i}．{sec["h"]}</h4>' + "".join(f"<p>{x}</p>" for x in sec["p"])
+    st.markdown(html + "</div>", unsafe_allow_html=True)
+    cmp_ = sty.get("compare")
+    if cmp_ is not None and len(cmp_):
+        with st.expander("看前後對比的完整數字"):
+            st.dataframe(cmp_, hide_index=True, width="stretch")
+
+
 def home_story_cards(S, T, P):
     """首頁的 3 則本季故事：[(種類, 標題, 一句說明, 圖, 按鈕去哪一頁)]"""
     cards = []
@@ -1501,6 +1528,23 @@ if PAGE == "奪冠列車":
         n90 = int((T["champ_idx"] >= 90).sum())
         kpi(k3, "冠軍指數 90 以上", f"{n90} 隊", "六項幾乎都不輸歷屆冠軍")
         kpi(k4, "歷屆冠軍", f"{len(CP)} 位", f"{CP['season'].min()} ～ {CP['season'].max()}")
+
+        # ===== 0. 球隊專題（2026-11-29）：一支球隊寫成一篇分析，預設最近變化最大的球隊 =====
+        section("球隊專題：這支球隊最近發生了什麼事", "先講數字，再回答：差在哪、誰在帶動、跟冠軍比、隱憂", anchor="train0")
+        tr_ = T.dropna(subset=["trend"])
+        dflt_t = tr_.loc[tr_["trend"].abs().idxmax(), "abbreviation"] if len(tr_) else T.iloc[0]["abbreviation"]
+        t_opts = list(T["abbreviation"])
+        tf = st.selectbox("選一支球隊（依冠軍指數排；預設是最近 10 場變化最大的球隊）", t_opts,
+                          index=t_opts.index(dflt_t), key="train_feature",
+                          format_func=lambda a: f"{zh(a)}（最近 10 場淨勝分比整季 {T.set_index('abbreviation')['trend'].fillna(0).loc[a]:+.1f}）")
+        try:
+            fea_t = sto.team_feature(tf, S["tg"], S["pg"], T, CP, S["champ_avg"], ss.TEAM_AXES, ss.most_like, zh)
+        except Exception as e:
+            fea_t = None
+            st.caption(f"這支球隊的專題暫時寫不出來（{type(e).__name__}）。")
+        if fea_t is None:
+            st.caption("這支球隊本季打不到 15 場，還寫不出前後對比。")
+        story_block(fea_t)
 
         # ===== 1. 冠軍指數排行 =====
         slot1 = section("1　奪冠列車：30 隊離冠軍標準有多遠",
@@ -1720,8 +1764,28 @@ if PAGE == "焦點人物":
                         f'聯盟最多</div></div></div>', unsafe_allow_html=True)
 
         # ===== 本季故事：一次只看一則（1127-1），下面固定是球員雷達圖 =====
-        STORIES = ["爆發中", "不可或缺", "關鍵先生", "穩定得分手", "第二主角", "球隊關鍵人物"]
+        STORIES = ["球員專題", "爆發中", "不可或缺", "關鍵先生", "穩定得分手", "第二主角", "球隊關鍵人物"]
         story = seg("看哪一則故事", STORIES, "ppl_story")
+
+        # ----- 球員專題（2026-11-29）：一位球員寫成一篇分析，預設「爆發中」第一名 -----
+        if story == "球員專題":
+            QQ = Q.sort_values("pts_avg", ascending=False)
+            ids_f = list(QQ["player_id"])
+            dflt = hot.iloc[0]["player_id"] if len(hot) else (ids_f[0] if ids_f else None)
+            if ids_f:
+                pf = st.selectbox("選一位球員（依場均得分排序；預設是最近最火熱的人）", ids_f,
+                                  index=ids_f.index(dflt) if dflt in ids_f else 0, key="ppl_feature",
+                                  format_func=lambda i: f"{QQ.set_index('player_id').loc[i, 'player_name']}"
+                                                        f"（{zh(QQ.set_index('player_id').loc[i, 'abbreviation'])}，"
+                                                        f"{QQ.set_index('player_id').loc[i, 'pts_avg']:.1f} 分）")
+                try:
+                    fea = sto.player_feature(pf, S["pg"], P, player_raw, champs, zh)
+                except Exception as e:
+                    fea = None
+                    st.caption(f"這位球員的專題暫時寫不出來（{type(e).__name__}）。")
+                if fea is None:
+                    st.caption("這位球員本季上場不到 10 場，還寫不出前後對比。")
+                story_block(fea)
 
         # ----- 爆發中 -----
         if story == "爆發中":
@@ -3148,6 +3212,41 @@ if PAGE == "每日戰報":
             lines.append(f"今日最佳：<b>{top.player_name}</b>（{team_label(top.abbreviation)}）"
                          f" {int(top.pts)} 分 {int(top.reb)} 籃板 {int(top.ast)} 助攻。")
         insight(lines)
+
+        # ---- 今日比賽故事（2026-11-29）：挑一場寫成分析短文，預設最精彩的一場 ----
+        section("今日比賽故事", "像賽評節目一樣：先講結果，再用數據回答「怎麼贏的」")
+        flow_d = load_pbp_flow(season, day.strftime("%Y-%m-%d")) if table_status("pbp_game_flow") == "ok" else pd.DataFrame()
+        ev_d = load_pbp_events(season, day.strftime("%Y-%m-%d")) if not flow_d.empty else pd.DataFrame()
+        gids = list(today.sort_values("game_id")["game_id"].unique())
+        if not flow_d.empty:
+            fd = flow_d.copy()
+            fd["drama"] = [drama(r) for _, r in fd.iterrows()]
+            best_g = [g_ for g_ in fd.sort_values("drama", ascending=False)["game_id"] if g_ in gids]
+            gids = best_g + [g_ for g_ in gids if g_ not in best_g]
+        lab_g = {}
+        for g_ in gids:
+            r2 = today[today["game_id"] == g_]
+            if len(r2) == 2:
+                a_, b_ = r2.sort_values("is_home")["abbreviation"].tolist()
+                lab_g[g_] = f"{zh(a_)} @ {zh(b_)}" + ("　★ 最精彩" if g_ == gids[0] and not flow_d.empty else "")
+        if gids:
+            gsel = st.selectbox("選一場比賽", gids, index=0, key=f"story_game_{day:%m%d}",
+                                format_func=lambda g_: lab_g.get(g_, g_))
+            fr = flow_d[flow_d["game_id"] == gsel].iloc[0] if not flow_d.empty and (flow_d["game_id"] == gsel).any() else None
+            evg = ev_d[ev_d["game_id"] == gsel] if not ev_d.empty else pd.DataFrame()
+            try:
+                preds_g, _ = load_saved_predictions(season)
+            except Exception:
+                preds_g = pd.DataFrame()
+            prd = preds_g[preds_g["game_id"] == gsel].iloc[0] if not preds_g.empty and (preds_g["game_id"] == gsel).any() else None
+            plg = day_pl[day_pl["game_id"] == gsel] if not day_pl.empty else pd.DataFrame()
+            try:
+                story_block(sto.game_story(gsel, tg, fr, evg, plg, sa, prd, zh))
+            except Exception as e:      # 故事寫不出來不能拖垮整頁
+                st.caption(f"這場的故事暫時寫不出來（{type(e).__name__}）。")
+            if flow_d.empty:
+                st.caption("「轉折」「關鍵時刻」需要逐回合紀錄：請執行 python load_pbp.py --all。")
+
         recs = recommend_players(day_pl, pl, sa, day, top)
         render_pbp(season, day, games.ngroups, top, "script", recs)  # 今日戰報稿（逐回合紀錄）
 
