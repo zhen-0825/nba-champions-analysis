@@ -1355,6 +1355,75 @@ def story_block(sty):
             st.dataframe(cmp_, hide_index=True, width="stretch")
 
 
+# ---------- 新聞與傷病（2026-11-29）：load_news.py 每天寫入 news_items、injury_reports ----------
+def _plain(x):
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFKD", str(x)) if not unicodedata.combining(c)).lower()
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def load_news(days=10):
+    since = (pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=days)).strftime("%Y-%m-%d")
+    df = _rf("news_items", [("gte", "published_at", since)], ["published_at"])
+    if not df.empty:
+        df["published_at"] = pd.to_datetime(df["published_at"], utc=True)
+        df = df.sort_values("published_at", ascending=False)
+    return df
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def load_injuries():
+    since = (pd.Timestamp.now() - pd.Timedelta(days=3)).strftime("%Y-%m-%d")
+    df = _rf("injury_reports", [("gte", "game_date", since)], ["game_date", "team_abbr"])
+    if not df.empty:
+        df["game_date"] = pd.to_datetime(df["game_date"])
+        last = df.groupby("team_abbr")["game_date"].transform("max")      # 每隊只看最新一個比賽日
+        df = df[df["game_date"] == last]
+    return df
+
+
+def news_panel(teams=(), player=None, n=5):
+    """「傷病名單」＋「新聞怎麼說」：跟這幾支球隊（或這位球員）有關的最新消息"""
+    news, inj = load_news(), load_injuries()
+    st.markdown("#### 新聞與傷病")
+    if news.empty and inj.empty:
+        st.caption("新聞與傷病還沒載入：先在 Supabase 執行 schema_news.sql，再執行 python load_news.py（之後每日更新會自動抓）。")
+        return
+    teams = [t for t in teams if t]
+    if not inj.empty:
+        i_ = inj[inj["team_abbr"].isin(teams) & (inj["status"] != "Available")]
+        if player:
+            mine = inj[inj["player_name"].map(_plain) == _plain(player)]
+            if len(mine):
+                r = mine.iloc[0]
+                st.markdown(f"**{player} 的狀態**：{r['status']}（{r['reason']}），{r['game_date']:%m/%d} 的比賽")
+        if len(i_):
+            rows = []
+            for t, g in i_.groupby("team_abbr"):
+                rows.append(f"- **{zh(t)}**（{g['game_date'].iloc[0]:%m/%d}）：" + "、".join(
+                    f"{r['player_name']}（{r['status']}）" for _, r in g.iterrows()))
+            st.markdown("**官方傷病報告**\n" + "\n".join(rows))
+            st.caption(f"來源：NBA 官方傷病報告 {i_['report_time'].iloc[0]}。Out＝不出賽、Doubtful＝可能不出賽、"
+                       "Questionable＝出賽成疑、Probable＝可能出賽。")
+        elif teams:
+            st.caption("官方傷病報告裡，這幾隊目前沒有列出缺陣或出賽成疑的球員。")
+    if not news.empty:
+        hit = pd.Series(False, index=news.index)
+        if player:
+            p_ = _plain(player)
+            hit |= news["players"].fillna("").map(_plain).str.contains(p_, regex=False)
+            hit |= news["title"].fillna("").map(_plain).str.contains(p_, regex=False)
+        if teams:
+            hit |= news["teams"].fillna("").map(lambda s_: bool(set(s_.split(",")) & set(teams)))
+        sel = news[hit].head(n)
+        if len(sel):
+            st.markdown("**新聞怎麼說**\n" + "\n".join(
+                f"- {r['published_at'].tz_convert('Asia/Taipei'):%m/%d}　[{r['title']}]({r['link']})（{r['source']}）"
+                for _, r in sel.iterrows()))
+        else:
+            st.caption("最近 10 天的新聞裡，沒有提到這幾隊或這位球員。")
+
+
 def home_story_cards(S, T, P):
     """首頁的 3 則本季故事：[(種類, 標題, 一句說明, 圖, 按鈕去哪一頁)]"""
     cards = []
@@ -1545,6 +1614,7 @@ if PAGE == "奪冠列車":
         if fea_t is None:
             st.caption("這支球隊本季打不到 15 場，還寫不出前後對比。")
         story_block(fea_t)
+        news_panel([tf])
 
         # ===== 1. 冠軍指數排行 =====
         slot1 = section("1　奪冠列車：30 隊離冠軍標準有多遠",
@@ -1786,6 +1856,8 @@ if PAGE == "焦點人物":
                 if fea is None:
                     st.caption("這位球員本季上場不到 10 場，還寫不出前後對比。")
                 story_block(fea)
+                prow = QQ.set_index("player_id").loc[pf]
+                news_panel([prow["abbreviation"]], prow["player_name"])
 
         # ----- 爆發中 -----
         if story == "爆發中":
@@ -3244,6 +3316,7 @@ if PAGE == "每日戰報":
                 story_block(sto.game_story(gsel, tg, fr, evg, plg, sa, prd, zh))
             except Exception as e:      # 故事寫不出來不能拖垮整頁
                 st.caption(f"這場的故事暫時寫不出來（{type(e).__name__}）。")
+            news_panel(list(today[today["game_id"] == gsel]["abbreviation"]))
             if flow_d.empty:
                 st.caption("「轉折」「關鍵時刻」需要逐回合紀錄：請執行 python load_pbp.py --all。")
 
