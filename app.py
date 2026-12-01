@@ -10,6 +10,7 @@ NBA 冠軍球隊數據分析網頁（Streamlit）
 
 import io
 import os
+from html import escape as html_escape
 import re
 
 import numpy as np
@@ -321,6 +322,58 @@ hr { border-color: var(--line) !important; }
 /* 左側黑色選單：目前所在頁面像「被按下去」的按鍵 */
 section[data-testid="stSidebar"] [data-testid="stBaseButton-primary"] { box-shadow: inset 0 2px 4px rgba(0,0,0,0.45) !important; }
 section[data-testid="stSidebar"] .stButton > button:active { transform: translateY(1px); }
+/* ===== 動態（2026-12-01）：換頁時內容由下往上淡入；卡片依序出現；滑鼠移上去微微浮起 ===== */
+@keyframes fx-up { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+@keyframes fx-in { from { opacity: 0; } to { opacity: 1; } }
+.pagehead, .hero { animation: fx-up 0.45s ease-out both; }
+.hypo, .feature, .entry, .find, .story, .kpi, .summary { animation: fx-up 0.5s ease-out both; }
+[data-testid="stPlotlyChart"] { animation: fx-in 0.6s ease-out both; }
+.feature, .entry, .find { transition: transform 0.18s ease, box-shadow 0.18s ease; }
+.feature:hover, .entry:hover, .find:hover { transform: translateY(-3px); box-shadow: 0 14px 24px -14px rgba(76,29,149,0.45); }
+/* ===== 滑動列（參考 NBA.com 的比分列、Top Stories）：左右滑、一格一格停好 ===== */
+.rail-h { display: flex; align-items: baseline; justify-content: space-between; margin: 6px 0 6px 0; }
+.rail-h .t { font-weight: 900; color: var(--ink); font-size: 1.02rem; }
+.rail-h .s { color: var(--muted); font-size: 0.8rem; }
+.rail-x { display: flex; gap: 12px; overflow-x: auto; scroll-snap-type: x mandatory; scroll-padding: 2px;
+          padding: 4px 2px 14px 2px; margin-bottom: 6px; -webkit-overflow-scrolling: touch; scrollbar-width: thin; }
+.rail-x::-webkit-scrollbar { height: 6px; } .rail-x::-webkit-scrollbar-thumb { background: #d9d0f3; border-radius: 3px; }
+.rail-x > a { flex: 0 0 auto; display: flex; scroll-snap-align: start; text-decoration: none !important; color: inherit !important;
+              animation: fx-up 0.45s ease-out both; }
+.rail-x > a:nth-child(2) { animation-delay: 0.04s; } .rail-x > a:nth-child(3) { animation-delay: 0.08s; }
+.rail-x > a:nth-child(4) { animation-delay: 0.12s; } .rail-x > a:nth-child(5) { animation-delay: 0.16s; }
+.rail-x > a:nth-child(n+6) { animation-delay: 0.2s; }
+.rx { background: #ffffff; border: 1px solid #e4dcf7; border-radius: 14px; padding: 10px 14px; box-sizing: border-box;
+      box-shadow: 0 2px 0 #ece6fa; transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease; }
+.rail-x > a:hover .rx { transform: translateY(-3px); border-color: #c4b5fd; box-shadow: 0 14px 22px -14px rgba(76,29,149,0.5); }
+.rx-game { width: 176px; }
+.rx-game .ln { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 0;
+               font-variant-numeric: tabular-nums; }
+.rx-game .ab { color: #fff; font-size: 0.66rem; font-weight: 900; border-radius: 4px; padding: 1px 5px; margin-right: 6px; }
+.rx-game .nm { font-size: 0.9rem; color: var(--ink-2); } .rx-game .w .nm, .rx-game .w .pt { color: var(--ink); font-weight: 900; }
+.rx-game .pt { font-size: 1.1rem; color: #a8a2b8; font-weight: 700; }
+.rx-game .ft { color: var(--brand); font-size: 0.66rem; font-weight: 700; letter-spacing: 0.14em; margin-bottom: 4px; }
+.rx-team { width: 150px; }
+.rx-team .rk { color: var(--brand); font-size: 0.72rem; font-weight: 800; letter-spacing: 0.06em; }
+.rx-team .nm { font-weight: 900; color: var(--ink); font-size: 1.05rem; margin: 2px 0; }
+.rx-team .rec { color: var(--muted); font-size: 0.78rem; font-variant-numeric: tabular-nums; }
+.rx-team .bar { height: 6px; background: #eee9f8; border-radius: 3px; margin-top: 8px; overflow: hidden; }
+.rx-team .bar i { display: block; height: 100%; background: var(--brand); border-radius: 3px; transform-origin: left;
+                  animation: fx-grow 0.8s ease-out both; }
+@keyframes fx-grow { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+.rx-team .ix { color: var(--ink-2); font-size: 0.76rem; margin-top: 4px; }
+.rx-pl { width: 200px; }
+.rx-pl .nm { font-weight: 900; color: var(--ink); font-size: 0.98rem; line-height: 1.25; }
+.rx-pl .sub { color: var(--muted); font-size: 0.76rem; }
+.rx-pl .big { font-size: 1.45rem; font-weight: 900; color: var(--ink); margin-top: 6px; font-variant-numeric: tabular-nums; }
+.rx-pl .big small { font-size: 0.8rem; color: var(--muted); font-weight: 500; }
+.rx-pl .up { color: var(--brand); font-weight: 800; font-size: 0.84rem; }
+.rx-more { width: 120px; display: flex; align-items: center; justify-content: center; color: var(--brand); font-weight: 800;
+           background: #faf8ff; }
+@media (prefers-reduced-motion: reduce) {
+  .pagehead, .hero, .hypo, .feature, .entry, .find, .story, .kpi, .summary, [data-testid="stPlotlyChart"],
+  .rail-x > a, .rx-team .bar i { animation: none !important; }
+  .rx, .feature, .entry, .find { transition: none !important; }
+}
 </style>
 """, unsafe_allow_html=True)
 
@@ -420,6 +473,7 @@ def style(fig, height):
                         bgcolor="#ffffff", bordercolor="#c4b5fd"),
         legend=dict(orientation="h", y=-0.16, x=0, font=dict(color=INK_2)),
         bargap=0.35,
+        transition=dict(duration=450, easing="cubic-in-out"),   # 換篩選時，長條和點平滑移到新位置
     )
     fig.update_xaxes(showgrid=False, zeroline=False, showline=False,
                      tickfont=dict(color=INK_2), title_font=dict(color=INK_2))
@@ -1436,6 +1490,68 @@ def news_panel(teams=(), player=None, n=5):
             st.caption("最近 10 天的新聞裡，沒有提到這幾隊或這位球員。")
 
 
+def _link(page, **extra):
+    """滑動列卡片的連結：網址帶 ?page=頁名（和 goto 寫進網址的格式一樣），點了就換到那一頁"""
+    from urllib.parse import urlencode
+    return "?" + urlencode({"page": page, **extra})
+
+
+def rail(title, cards, sub=""):
+    """滑動列（參考 NBA.com）：一排卡片左右滑、一格一格停好；手機用手指滑，電腦用觸控板或拖下方捲軸"""
+    if not cards:
+        return
+    st.markdown(f'<div class="rail-h"><span class="t">{title}</span><span class="s">{sub}</span></div>'
+                f'<div class="rail-x">{"".join(cards)}</div>', unsafe_allow_html=True)
+
+
+def score_cards(tg, day=None):
+    """比分滑動列：某一個比賽日（預設最新一天）每場一張卡，勝隊粗體"""
+    if tg is None or tg.empty:
+        return [], None
+    d = tg.copy()
+    d["game_date"] = pd.to_datetime(d["game_date"])
+    day = pd.Timestamp(day) if day is not None else d["game_date"].max()
+    d = d[d["game_date"] == day]
+    cards = []
+    for gid, g in d.groupby("game_id"):
+        if len(g) != 2:
+            continue
+        g = g.assign(home=g["matchup"].astype(str).str.contains("vs.")).sort_values("home")   # 客隊在上、主隊在下
+        lines = []
+        for r in g.itertuples():
+            col = TEAM_COLORS.get(r.abbreviation, "#6f6880")
+            lines.append(f'<div class="ln{" w" if r.wl == "W" else ""}"><span><span class="ab" style="background:{col}">'
+                         f'{html_escape(r.abbreviation)}</span><span class="nm">{html_escape(zh(r.abbreviation))}</span></span>'
+                         f'<span class="pt">{int(pd.to_numeric(r.pts, errors="coerce") or 0)}</span></div>')
+        cards.append(f'<a href="{_link("每日戰報")}" target="_self"><div class="rx rx-game"><div class="ft">FINAL</div>'
+                     + "".join(lines) + "</div></a>")
+    return cards, day
+
+
+def team_cards(T, n=30):
+    """球隊滑動列：依冠軍指數排，每隊一張卡；點了就到奪冠列車看這一隊的球隊故事"""
+    cards = []
+    for i, r in enumerate(T.head(n).itertuples(), 1):
+        ix = 0 if pd.isna(r.champ_idx) else float(r.champ_idx)
+        cards.append(f'<a href="{_link("奪冠列車", team=r.abbreviation)}" target="_self"><div class="rx rx-team">'
+                     f'<div class="rk">列車第 {i}</div><div class="nm">{html_escape(zh(r.abbreviation))}</div>'
+                     f'<div class="rec">{int(r.win)}-{int(r.l)}　淨效率第 {int(r.rk_net_rating)}</div>'
+                     f'<div class="bar"><i style="width:{max(ix, 2):.0f}%"></i></div>'
+                     f'<div class="ix">冠軍指數 {ix:.0f}</div></div></a>')
+    return cards
+
+
+def player_cards(hot):
+    """人物滑動列：正在爆發的球員（最近 5 場比本季平均多幾分）"""
+    cards = []
+    for r in hot.itertuples():
+        cards.append(f'<a href="{_link("焦點人物")}" target="_self"><div class="rx rx-pl">'
+                     f'<div class="nm">{html_escape(r.player_name)}</div><div class="sub">{html_escape(zh(r.abbreviation))}</div>'
+                     f'<div class="big">{r.pts_l5:.1f}<small> 分（最近 5 場）</small></div>'
+                     f'<div class="up">比本季平均多 {r.hot:.1f} 分</div></div></a>')
+    return cards
+
+
 def home_story_cards(S, T, P):
     """首頁的 3 則本季故事：[(種類, 標題, 一句說明, 圖, 按鈕去哪一頁)]"""
     cards = []
@@ -1524,6 +1640,8 @@ if PAGE == HOME:
     else:
         T = S["teams"].dropna(subset=["champ_idx"]).sort_values("champ_idx", ascending=False)
         P = S["players"]
+        sc_, sday = score_cards(S["tg"])
+        rail("最新比分", sc_, f"{sday:%m/%d}（美國日期）・左右滑，點一場看每日戰報" if sday is not None else "")
         st.caption(f"{S['season']} 球季，資料更新到 {S['last_day']:%Y-%m-%d}（美國比賽日），已打 {S['n_games']} 場。"
                    "每則故事都只用數據寫，點按鈕看完整的圖。")
         cards = []
@@ -1541,6 +1659,14 @@ if PAGE == HOME:
                 with st.expander("看圖"):
                     st.plotly_chart(fig, width="stretch", config={"displayModeBar": False}, key=f"home_{title}")
                 st.button(f"看「{page}」　→", key=f"story_{title}", on_click=goto, args=(page,), type="primary")
+        # 參考 NBA.com：球隊和人物做成左右滑的卡片列，一排看完不拉長頁面
+        rail("30 隊的故事", team_cards(T), "依冠軍指數排・點一隊看「這一季／過去／下一步」")
+        try:
+            hot_ = ss.hot_players(P, 10) if not P.empty else pd.DataFrame()
+        except Exception:
+            hot_ = pd.DataFrame()
+        if len(hot_):
+            rail("正在爆發的人", player_cards(hot_), "最近 5 場比本季平均多得最多分・點了到焦點人物")
     # ===== 2. 五個入口（使用者 11/27：全白不舒服、其實只有五個、旁邊太空又拖太長 → 一排五張、上方深色條、淡紫底）=====
     st.markdown("""<style>
 .entry { border: 1px solid #e4dcf7; border-radius: 14px; overflow: hidden; background: #faf8ff; height: 100%;
@@ -1616,6 +1742,12 @@ if PAGE == "奪冠列車":
         tr_ = T.dropna(subset=["trend"])
         dflt_t = tr_.loc[tr_["trend"].abs().idxmax(), "abbreviation"] if len(tr_) else T.iloc[0]["abbreviation"]
         t_opts = list(T["abbreviation"])
+        try:
+            q_team = st.query_params.get("team")          # 從首頁「30 隊的故事」點進來時，網址會帶 ?team=球隊代號
+        except Exception:
+            q_team = None
+        if q_team in t_opts:
+            dflt_t = q_team
         tf = st.selectbox("選一支球隊（依冠軍指數排；預設是最近 10 場變化最大的球隊）", t_opts,
                           index=t_opts.index(dflt_t), key="train_feature",
                           format_func=lambda a: f"{zh(a)}（最近 10 場淨勝分比整季 {T.set_index('abbreviation')['trend'].fillna(0).loc[a]:+.1f}）")
