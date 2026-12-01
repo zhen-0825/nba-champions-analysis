@@ -1606,23 +1606,56 @@ if PAGE == "奪冠列車":
         kpi(k3, "冠軍指數 90 以上", f"{n90} 隊", "六項幾乎都不輸歷屆冠軍")
         kpi(k4, "歷屆冠軍", f"{len(CP)} 位", f"{CP['season'].min()} ～ {CP['season'].max()}")
 
-        # ===== 0. 球隊專題（2026-11-29）：一支球隊寫成一篇分析，預設最近變化最大的球隊 =====
-        section("球隊專題：這支球隊最近發生了什麼事", "先講數字，再回答：差在哪、誰在帶動、跟冠軍比、隱憂", anchor="train0")
+        # ===== 0. 球隊故事（2026-11-29 球隊專題；2026-12-01 擴充成三章）：每一支球隊都是主角 =====
+        section("球隊故事：每一支球隊都是主角", "選一支球隊，分三章看：這一季發生什麼、過去走過什麼、要變成冠軍還缺什麼",
+                anchor="train0")
         tr_ = T.dropna(subset=["trend"])
         dflt_t = tr_.loc[tr_["trend"].abs().idxmax(), "abbreviation"] if len(tr_) else T.iloc[0]["abbreviation"]
         t_opts = list(T["abbreviation"])
         tf = st.selectbox("選一支球隊（依冠軍指數排；預設是最近 10 場變化最大的球隊）", t_opts,
                           index=t_opts.index(dflt_t), key="train_feature",
                           format_func=lambda a: f"{zh(a)}（最近 10 場淨勝分比整季 {T.set_index('abbreviation')['trend'].fillna(0).loc[a]:+.1f}）")
-        try:
-            fea_t = sto.team_feature(tf, S["tg"], S["pg"], T, CP, S["champ_avg"], ss.TEAM_AXES, ss.most_like, zh)
-        except Exception as e:
-            fea_t = None
-            st.caption(f"這支球隊的專題暫時寫不出來（{type(e).__name__}）。")
-        if fea_t is None:
-            st.caption("這支球隊本季打不到 15 場，還寫不出前後對比。")
-        story_block(fea_t)
-        news_panel([tf])
+        chap = seg("看哪一章", ["這一季", "過去", "下一步"], key="train_saga")
+        row_t = T.set_index("abbreviation").loc[tf]
+        if chap == "這一季":
+            try:
+                fea_t = sto.team_feature(tf, S["tg"], S["pg"], T, CP, S["champ_avg"], ss.TEAM_AXES, ss.most_like, zh)
+            except Exception as e:
+                fea_t = None
+                st.caption(f"這支球隊的專題暫時寫不出來（{type(e).__name__}）。")
+            if fea_t is None:
+                st.caption("這支球隊本季打不到 15 場，還寫不出前後對比。")
+            story_block(fea_t)
+            news_panel([tf])
+        elif chap == "過去":
+            hist_t = ss.team_history(league, tf, champs, player_raw, before=S["season"])
+            fea_p = sto.team_past(tf, hist_t, row_t, zh) if len(hist_t) else None
+            if fea_p is None:
+                st.caption("資料庫裡還沒有這支球隊過去球季的數據（league_team_seasons）。")
+            else:
+                story_block(fea_p)
+                # 一張圖：每一季的例行賽勝率；紫色＝奪冠、深灰＝打進季後賽、淺灰＝沒進；點上寫季後賽結果
+                po_short = {0: "首輪", 1: "次輪", 2: "分決", 3: "總決", 4: "冠軍"}
+                fig = go.Figure(go.Scatter(
+                    x=hist_t["season"], y=hist_t["win_pct"] * 100, mode="lines+markers+text", cliponaxis=False,
+                    line=dict(color="#cfc9da", width=2),
+                    marker=dict(size=[14 if c else 10 for c in hist_t["champion"]],
+                                color=[ACCENT if c else ("#6f6880" if m_ else "#cfc9da")
+                                       for c, m_ in zip(hist_t["champion"], hist_t["made_po"])]),
+                    text=[po_short[r] if m_ else "" for r, m_ in zip(hist_t["rounds"], hist_t["made_po"])],
+                    textposition="top center", textfont=dict(size=10, color=MUTED),
+                    hovertemplate="%{x}：勝率 %{y:.0f}%<extra></extra>"))
+                fig.add_hline(y=50, line=dict(color=CHAMP_LINE, dash="dot", width=1))
+                fig.update_xaxes(type="category", tickangle=-45)
+                fig.update_yaxes(title="例行賽勝率（%）", range=[0, 100])
+                fig = style(fig, 320)
+                fig.update_layout(margin=dict(l=8, r=8, t=28, b=8))
+                st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+                st.caption("每個點是一季的例行賽勝率；紫色＝奪冠、深灰＝打進季後賽、淺灰＝沒進；點上寫季後賽打到哪一輪。")
+        else:
+            fea_n = sto.team_next(tf, row_t, S["champ_avg"], ss.league_profiles(league), champs, ss.TEAM_AXES, zh)
+            story_block(fea_n)
+            to_story("奪冠前一季", "train_to_prior")
 
         # ===== 1. 冠軍指數排行 =====
         slot1 = section("1　奪冠列車：30 隊離冠軍標準有多遠",
