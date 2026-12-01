@@ -94,14 +94,15 @@ def team_table(tg):
     return t
 
 
-def champion_profiles(league, champs):
-    """歷屆冠軍在例行賽的六角百分等級（每季和當季 30 隊比）。回傳 (每位冠軍一列, 冠軍平均)"""
-    if league is None or league.empty or champs is None or champs.empty:
-        return pd.DataFrame(), pd.Series(dtype=float)
+def league_profiles(league):
+    """全聯盟每隊每季（例行賽）的六角數據，加上同季百分等級 p_ 與名次 rk_（球隊故事、冠軍標準共用）"""
+    if league is None or league.empty:
+        return pd.DataFrame()
     lg = league[league["season_type"] == "Regular Season"].copy()
     for c in ["off_rating", "def_rating", "net_rating", "fg3m", "fg3a", "oreb_pct", "dreb_pct", "ast", "fgm",
-              "tm_tov_pct"]:
-        lg[c] = pd.to_numeric(lg[c], errors="coerce")
+              "tm_tov_pct", "w", "l", "gp"]:
+        if c in lg:
+            lg[c] = pd.to_numeric(lg[c], errors="coerce")
     lg["fg3_pct"] = lg["fg3m"] / lg["fg3a"].where(lg["fg3a"] > 0)
     lg["reb_pct"] = (lg["oreb_pct"] + lg["dreb_pct"]) / 2
     lg["ast_ratio"] = lg["ast"] / lg["fgm"].where(lg["fgm"] > 0)
@@ -109,9 +110,50 @@ def champion_profiles(league, champs):
     for _, col, hb in TEAM_AXES + [("淨效率", "net_rating", True)]:
         lg[f"p_{col}"] = lg.groupby("season")[col].transform(lambda s, hb=hb: percentile(s, hb))
         lg[f"rk_{col}"] = lg.groupby("season")[col].rank(ascending=not hb, method="min")
+    return lg
+
+
+def champion_profiles(league, champs):
+    """歷屆冠軍在例行賽的六角百分等級（每季和當季 30 隊比）。回傳 (每位冠軍一列, 冠軍平均)"""
+    if league is None or league.empty or champs is None or champs.empty:
+        return pd.DataFrame(), pd.Series(dtype=float)
+    lg = league_profiles(league)
     ch = lg.merge(champs[["season", "team_id"]], on=["season", "team_id"])
     pcols = [f"p_{c}" for _, c, _ in TEAM_AXES]
     return ch, ch[pcols].mean()
+
+
+def team_history(league, abbr, champs, players=None, before=None):
+    """一支球隊每一季一列（例行賽戰績、淨效率與名次、季後賽贏了幾輪、是否奪冠、隊上得分王）。
+    季後賽每贏一輪剛好贏 4 場，所以「贏幾輪」＝季後賽勝場 ÷ 4 取整數；before＝只取這一季之前（不含本季）"""
+    lgp = league_profiles(league)
+    if lgp.empty or "abbreviation" not in lgp:
+        return pd.DataFrame()
+    h = lgp[lgp["abbreviation"] == abbr].copy()
+    if before:
+        h = h[h["season"] < before]
+    if h.empty:
+        return h
+    po = league[(league["season_type"] == "Playoffs") & (league["abbreviation"] == abbr)][["season", "gp", "w"]].copy()
+    po["gp"], po["w"] = pd.to_numeric(po["gp"], errors="coerce"), pd.to_numeric(po["w"], errors="coerce")
+    po = po.rename(columns={"gp": "po_gp", "w": "po_w"})
+    h = h.merge(po, on="season", how="left")
+    h["po_gp"], h["po_w"] = h["po_gp"].fillna(0), h["po_w"].fillna(0)
+    h["made_po"] = h["po_gp"] > 0
+    h["rounds"] = (h["po_w"] // 4).clip(upper=4).astype(int)
+    ch = set(champs["season"][champs["abbreviation"] == abbr]) if champs is not None and "abbreviation" in champs else set()
+    h["champion"] = h["season"].isin(ch)
+    h.loc[h["champion"], "rounds"] = 4
+    h["win_pct"] = h["w"] / (h["w"] + h["l"])
+    if players is not None and not players.empty:
+        pl = players[(players["abbreviation"] == abbr) & (players["season_type"] == "Regular Season")].copy()
+        pl["gp"], pl["pts"] = pd.to_numeric(pl["gp"], errors="coerce"), pd.to_numeric(pl["pts"], errors="coerce")
+        pl = pl[pl["gp"] >= 20]
+        pl["ppg"] = pl["pts"] / pl["gp"]
+        top = pl.sort_values("ppg").groupby("season").tail(1).set_index("season")
+        h["top_name"] = h["season"].map(top["player_name"])
+        h["top_ppg"] = h["season"].map(top["ppg"])
+    return h.sort_values("season").reset_index(drop=True)
 
 
 def champion_index(t, champ_avg):
@@ -536,3 +578,58 @@ def b2b_split(tg):
     per["pct_all"] = per["w_all"] / per["n_all"]
     per["pct_solo"] = per["w_solo"] / per["n_solo"].where(per["n_solo"] > 0)
     return m.reset_index(drop=True), per
+
+
+def big_three(pg, t=None):
+    """第三主角（11/30）：每隊本季替這隊得分最多的 3 個人，各佔全隊得分幾 %、三人合計幾 %。
+    和冠軍故事「陣容深度」同一個定義（依得分總數排前 3 名，不是依場均）；只看例行賽、有上場的比賽。
+    t＝team_table 的結果（有的話接上冠軍指數 champ_idx，依列車順序排）。"""
+    if pg is None or pg.empty:
+        return pd.DataFrame()
+    d = _num(pg, ["pts", "min"])
+    d = d[d["season_type"] == "Regular Season"] if "season_type" in d else d
+    d = d[d["min"] > 0]
+    if d.empty:
+        return pd.DataFrame()
+    # 一隊一位球員一列：他「替這一隊」得的總分（季中被交易的球員分在兩隊）
+    pp = d.groupby(["abbreviation", "player_id"]).agg(player_name=("player_name", "last"),
+                                                     pts=("pts", "sum")).reset_index()
+    tot = pp.groupby("abbreviation")["pts"].transform("sum")
+    pp["share"] = pp["pts"] / tot.where(tot > 0)
+    pp["rk"] = pp.groupby("abbreviation")["pts"].rank(ascending=False, method="first")
+    top = pp[pp["rk"] <= 3]
+    sh = top.pivot(index="abbreviation", columns="rk", values="share").reindex(columns=[1.0, 2.0, 3.0]).fillna(0)
+    sh.columns = ["s1", "s2", "s3"]
+    nm = top.pivot(index="abbreviation", columns="rk", values="player_name").reindex(columns=[1.0, 2.0, 3.0])
+    nm.columns = ["n1", "n2", "n3"]
+    nm = nm.fillna("—")                                                 # 球員不到 3 人的隊
+    out = sh.join(nm)
+    out["top3"] = out["s1"] + out["s2"] + out["s3"]                       # 前三號合計佔全隊幾 %
+    out["rk_top3"] = out["top3"].rank(ascending=False, method="min")      # 1＝最靠前三號
+    out["rk_s3"] = out["s3"].rank(ascending=False, method="min")          # 1＝第三號扛最多
+    out = out.reset_index()
+    if t is not None and not t.empty and "champ_idx" in t:
+        out = out.merge(t[["abbreviation", "champ_idx"]], on="abbreviation", how="left")
+        out = out.sort_values("champ_idx", ascending=False)
+    return out.reset_index(drop=True)
+
+
+def champ_big_three(player_seasons, champs):
+    """歷屆冠軍（例行賽）的前三號得分手合計佔全隊幾 %、第三號佔幾 %，和冠軍故事「陣容深度」同一個定義。
+    player_seasons＝player_season_stats（一位球員一隊一季一種比賽一列）；一位冠軍一列"""
+    if player_seasons is None or player_seasons.empty or champs is None or champs.empty:
+        return pd.DataFrame()
+    p = _num(player_seasons, ["pts"])
+    p = p[p["season_type"] == "Regular Season"].merge(champs[["season", "team_id"]], on=["season", "team_id"])
+    if p.empty:
+        return pd.DataFrame()
+    keys = ["season", "team_id"]
+    tot = p.groupby(keys)["pts"].transform("sum")
+    p = p.assign(share=p["pts"] / tot.where(tot > 0))
+    p["rk"] = p.groupby(keys)["pts"].rank(ascending=False, method="first")
+    top = p[p["rk"] <= 3].sort_values("rk")
+    out = top.groupby(keys).agg(abbreviation=("abbreviation", "first"), top3=("share", "sum"))
+    third = top[top["rk"] == 3].set_index(keys)
+    out["s3"] = third["share"]
+    out["n3"] = third["player_name"]
+    return out.reset_index().sort_values("top3", ascending=False).reset_index(drop=True)
