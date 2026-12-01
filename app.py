@@ -304,14 +304,17 @@ hr { border-color: var(--line) !important; }
   box-shadow: 0 0 0 rgba(76,29,149,0) !important; }
 /* 首頁「本週發現」下面的按鈕：和卡片拉開一點距離 */
 .st-key-feat_go { margin-top: 14px; }
-/* 返回鍵：固定在最上面那一排（Deploy 同一排）的最左邊，往下捲也不會不見 */
-.st-key-go_back { position: fixed; top: 0.6rem; z-index: 999992; width: auto !important; }
+/* 返回鍵：固定在最上面那一排的最左邊；平常半透明，滑鼠移上去才清楚；只有箭頭，沒有底色和框 */
+.st-key-go_back { position: fixed; top: 0.55rem; z-index: 999992; width: auto !important; margin-left: -0.5rem; }
 [data-testid="stMain"] .st-key-go_back button {
-  width: 2.4rem; height: 2.4rem; min-height: 0; padding: 0; border-radius: 999px !important;
-  background: #ffffff !important; border: 1px solid #e4dcf7 !important; color: var(--brand) !important;
-  box-shadow: 0 2px 6px rgba(40,24,80,0.15) !important; }
-[data-testid="stMain"] .st-key-go_back button p { font-size: 1.25rem; font-weight: 900; }
-[data-testid="stMain"] .st-key-go_back button:hover { background: var(--brand-soft) !important; }
+  background: transparent !important; border: none !important; box-shadow: none !important;
+  padding: 0.2rem 0.5rem; min-height: 0; opacity: 0.45; transition: opacity 0.15s ease; }
+[data-testid="stMain"] .st-key-go_back button p { font-size: 1.6rem; font-weight: 900; color: var(--brand); line-height: 1; }
+[data-testid="stMain"] .st-key-go_back button:hover { opacity: 1; background: transparent !important; }
+[data-testid="stMain"] .st-key-go_back button:focus,
+[data-testid="stMain"] .st-key-go_back button:focus-visible,
+[data-testid="stMain"] .st-key-go_back button:active { outline: none !important; box-shadow: none !important;
+  transform: none !important; opacity: 0.45; }
 /* 文字型按鈕（首頁重點發現的「前往 →」）維持平的，像連結 */
 [data-testid="stMain"] [data-testid="stBaseButton-tertiary"] {
   background: transparent !important; border: none !important; box-shadow: none !important; color: var(--brand) !important; }
@@ -980,6 +983,17 @@ def nav_of(page):
     return "首頁" if page == HOME else PAGE_INFO[page][0]
 
 
+def goto(page):
+    """切換頁面（按鈕的 on_click 會呼叫這裡）；換頁前先把目前這一頁記下來，返回鍵用"""
+    cur = st.session_state.get("page")
+    if cur and cur != page:
+        st.session_state.setdefault("history", []).append(cur)
+    st.session_state["page"] = page
+    try:
+        st.query_params["page"] = page      # 網址也跟著變，可以直接分享某一頁
+    except Exception:
+        pass
+
 def go_back():
     """返回鍵：回到上一頁；沒有上一頁（例如從網址直接打開）就回首頁"""
     hist = st.session_state.get("history", [])
@@ -989,21 +1003,6 @@ def go_back():
         st.query_params["page"] = page
     except Exception:
         pass
-    try:
-        st.query_params["page"] = page      # 網址也跟著變，可以直接分享某一頁
-    except Exception:
-        pass
-
-def go_back():
-    """返回鍵：回到上一頁（從「看過的頁面」清單拿出最後一頁）"""
-    hist = st.session_state.get("history", [])
-    if hist:
-        page = hist.pop()
-        st.session_state["page"] = page
-        try:
-            st.query_params["page"] = page
-        except Exception:
-            pass
 
 
 if "page" not in st.session_state:          # 第一次打開：看網址有沒有指定頁面
@@ -1047,7 +1046,8 @@ if PAGE == HOME:
 </div>
 """, unsafe_allow_html=True)
 else:
-    st.button("←", key="go_back", on_click=go_back, help="回上一頁")
+    st.button("←", key="go_back", on_click=go_back)
+    st.caption(f"檢查用：看過的頁面 {st.session_state.get('history', [])}　現在在 {PAGE}")
     grp, name, question, *_ = PAGE_INFO[PAGE]
     crumb = f"{grp}　／　{CHAPTER_OF[name]}　／　{name}" if name in CHAPTER_OF else (
         f"{grp}　／　{name}" if grp != name else grp)
