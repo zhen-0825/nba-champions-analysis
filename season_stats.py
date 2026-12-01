@@ -94,14 +94,15 @@ def team_table(tg):
     return t
 
 
-def champion_profiles(league, champs):
-    """歷屆冠軍在例行賽的六角百分等級（每季和當季 30 隊比）。回傳 (每位冠軍一列, 冠軍平均)"""
-    if league is None or league.empty or champs is None or champs.empty:
-        return pd.DataFrame(), pd.Series(dtype=float)
+def league_profiles(league):
+    """全聯盟每隊每季（例行賽）的六角數據，加上同季百分等級 p_ 與名次 rk_（球隊故事、冠軍標準共用）"""
+    if league is None or league.empty:
+        return pd.DataFrame()
     lg = league[league["season_type"] == "Regular Season"].copy()
     for c in ["off_rating", "def_rating", "net_rating", "fg3m", "fg3a", "oreb_pct", "dreb_pct", "ast", "fgm",
-              "tm_tov_pct"]:
-        lg[c] = pd.to_numeric(lg[c], errors="coerce")
+              "tm_tov_pct", "w", "l", "gp"]:
+        if c in lg:
+            lg[c] = pd.to_numeric(lg[c], errors="coerce")
     lg["fg3_pct"] = lg["fg3m"] / lg["fg3a"].where(lg["fg3a"] > 0)
     lg["reb_pct"] = (lg["oreb_pct"] + lg["dreb_pct"]) / 2
     lg["ast_ratio"] = lg["ast"] / lg["fgm"].where(lg["fgm"] > 0)
@@ -109,9 +110,50 @@ def champion_profiles(league, champs):
     for _, col, hb in TEAM_AXES + [("淨效率", "net_rating", True)]:
         lg[f"p_{col}"] = lg.groupby("season")[col].transform(lambda s, hb=hb: percentile(s, hb))
         lg[f"rk_{col}"] = lg.groupby("season")[col].rank(ascending=not hb, method="min")
+    return lg
+
+
+def champion_profiles(league, champs):
+    """歷屆冠軍在例行賽的六角百分等級（每季和當季 30 隊比）。回傳 (每位冠軍一列, 冠軍平均)"""
+    if league is None or league.empty or champs is None or champs.empty:
+        return pd.DataFrame(), pd.Series(dtype=float)
+    lg = league_profiles(league)
     ch = lg.merge(champs[["season", "team_id"]], on=["season", "team_id"])
     pcols = [f"p_{c}" for _, c, _ in TEAM_AXES]
     return ch, ch[pcols].mean()
+
+
+def team_history(league, abbr, champs, players=None, before=None):
+    """一支球隊每一季一列（例行賽戰績、淨效率與名次、季後賽贏了幾輪、是否奪冠、隊上得分王）。
+    季後賽每贏一輪剛好贏 4 場，所以「贏幾輪」＝季後賽勝場 ÷ 4 取整數；before＝只取這一季之前（不含本季）"""
+    lgp = league_profiles(league)
+    if lgp.empty or "abbreviation" not in lgp:
+        return pd.DataFrame()
+    h = lgp[lgp["abbreviation"] == abbr].copy()
+    if before:
+        h = h[h["season"] < before]
+    if h.empty:
+        return h
+    po = league[(league["season_type"] == "Playoffs") & (league["abbreviation"] == abbr)][["season", "gp", "w"]].copy()
+    po["gp"], po["w"] = pd.to_numeric(po["gp"], errors="coerce"), pd.to_numeric(po["w"], errors="coerce")
+    po = po.rename(columns={"gp": "po_gp", "w": "po_w"})
+    h = h.merge(po, on="season", how="left")
+    h["po_gp"], h["po_w"] = h["po_gp"].fillna(0), h["po_w"].fillna(0)
+    h["made_po"] = h["po_gp"] > 0
+    h["rounds"] = (h["po_w"] // 4).clip(upper=4).astype(int)
+    ch = set(champs["season"][champs["abbreviation"] == abbr]) if champs is not None and "abbreviation" in champs else set()
+    h["champion"] = h["season"].isin(ch)
+    h.loc[h["champion"], "rounds"] = 4
+    h["win_pct"] = h["w"] / (h["w"] + h["l"])
+    if players is not None and not players.empty:
+        pl = players[(players["abbreviation"] == abbr) & (players["season_type"] == "Regular Season")].copy()
+        pl["gp"], pl["pts"] = pd.to_numeric(pl["gp"], errors="coerce"), pd.to_numeric(pl["pts"], errors="coerce")
+        pl = pl[pl["gp"] >= 20]
+        pl["ppg"] = pl["pts"] / pl["gp"]
+        top = pl.sort_values("ppg").groupby("season").tail(1).set_index("season")
+        h["top_name"] = h["season"].map(top["player_name"])
+        h["top_ppg"] = h["season"].map(top["ppg"])
+    return h.sort_values("season").reset_index(drop=True)
 
 
 def champion_index(t, champ_avg):
