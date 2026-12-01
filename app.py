@@ -2188,8 +2188,9 @@ if PAGE == "焦點人物":
                            [f"{v:.0%}｜三號 {n}（{s:.0%}）" for v, n, s in zip(D3["top3"], D3["n3"], D3["s3"])],
                            34 * len(D3) + 50)
                 if med3 is not None:
-                    fig.add_vline(x=med3 * 100, line=dict(color=CHAMP_LINE, dash="dash", width=1.5),
+                    fig.add_vline(x=med3 * 100, line=dict(color=CHAMP_LINE, dash="dash", width=1.5), layer="below",
                                   annotation_text=f"歷屆冠軍中位數 {med3:.0%}", annotation_position="top")
+                fig.update_layout(margin=dict(t=36))
                 st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
                 lines, chk = sto.big_three_lines(B3, CB, zh)
                 insight(lines, where=slot, check=chk)

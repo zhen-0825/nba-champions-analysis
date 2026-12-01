@@ -633,3 +633,50 @@ def champ_big_three(player_seasons, champs):
     out["s3"] = third["share"]
     out["n3"] = third["player_name"]
     return out.reset_index().sort_values("top3", ascending=False).reset_index(drop=True)
+# ===== 12/01 新增：主場與客場（複製下面全部，貼在你的 season_stats.py 最後面）=====
+
+
+def _home_flag(s):
+    """is_home 可能是 True/False，也可能是 'true'、'1' 這種文字；一律換成 True/False"""
+    return s.map(lambda v: str(v).strip().lower() in ("true", "t", "1"))
+
+
+def home_road(tg):
+    """主場與客場（12/01）：每隊本季例行賽的主場、客場各幾勝幾敗，主場優勢＝主場勝率 − 客場勝率。
+    客場勝率同時換成「30 隊裡第幾」，讀者不用記百分比。只看已打完的比賽。"""
+    if tg is None or tg.empty or "is_home" not in tg:
+        return pd.DataFrame()
+    d = tg[tg["season_type"] == "Regular Season"] if "season_type" in tg else tg
+    d = d.dropna(subset=["wl"]).copy()
+    if d.empty:
+        return pd.DataFrame()
+    d["home"] = _home_flag(d["is_home"])
+    d["win"] = (d["wl"] == "W").astype(int)
+    g = d.groupby(["abbreviation", "home"])["win"].agg(["sum", "size"]).unstack("home")
+    out = pd.DataFrame({
+        "h_w": g[("sum", True)], "h_g": g[("size", True)],
+        "r_w": g[("sum", False)], "r_g": g[("size", False)]}).fillna(0).reset_index()
+    out["home_pct"] = out["h_w"] / out["h_g"].where(out["h_g"] > 0)
+    out["road_pct"] = out["r_w"] / out["r_g"].where(out["r_g"] > 0)
+    out["adv"] = (out["home_pct"] - out["road_pct"]) * 100              # 百分點
+    out["rk_road"] = out["road_pct"].rank(ascending=False, method="min")
+    return out
+
+
+def champ_home_road(tgh, champs):
+    """歷屆冠軍奪冠那一季例行賽的主場勝率、客場勝率、主場優勢（百分點）。tgh＝team_games 加上 games 的日期與球季。"""
+    if tgh is None or tgh.empty or champs is None or champs.empty:
+        return pd.DataFrame()
+    d = tgh[tgh["season_type"] == "Regular Season"].copy()
+    d["team_id"] = pd.to_numeric(d["team_id"], errors="coerce")
+    c = champs[["season", "team_id", "abbreviation"]].copy()
+    c["team_id"] = pd.to_numeric(c["team_id"], errors="coerce")
+    d = d.merge(c, on=["season", "team_id"])
+    if d.empty:
+        return pd.DataFrame()
+    d["home"] = _home_flag(d["is_home"])
+    d["win"] = (d["wl"] == "W").astype(int)
+    g = d.groupby(["season", "abbreviation", "home"])["win"].mean().unstack("home")
+    out = pd.DataFrame({"home_pct": g.get(True), "road_pct": g.get(False)}).dropna().reset_index()
+    out["adv"] = (out["home_pct"] - out["road_pct"]) * 100
+    return out.sort_values("season").reset_index(drop=True)
