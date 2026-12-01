@@ -26,7 +26,7 @@ import pandas as pd
 
 RSS_FEEDS = [("ESPN", "https://www.espn.com/espn/rss/nba/news")]
 # YouTube 頻道（照頻道名稱搜尋）；需要 .env 裡的 YOUTUBE_API_KEY，沒有就略過
-YT_CHANNELS = ["NBA畫上星號", "Sky's NBA talk"]
+YT_CHANNELS = ["NBA畫上星號", "Sky's NBA talk", "StepBackJumper34", "Paul 籃球", "@terry23"]
 YT_API = "https://www.googleapis.com/youtube/v3/"
 INJURY_URL = "https://ak-static.cms.nba.com/referee/injury/Injury-Report_{d}_{t}.pdf"
 UA = {"User-Agent": "Mozilla/5.0 (nba-champions-analysis personal project)"}
@@ -121,12 +121,20 @@ def youtube_items(key, names=(), per_channel=50, pages=1):
     rows = []
     for ch in YT_CHANNELS:
         try:
-            found = api("search", part="snippet", q=ch, type="channel", maxResults=1).get("items", [])
-            if not found:
-                print(f"  YouTube 找不到頻道：{ch}")
-                continue
-            cid = found[0]["snippet"]["channelId"]
-            title_ch = found[0]["snippet"]["channelTitle"]
+            if ch.startswith("@"):                         # @帳號：直接查，一定準，只用 1 點額度
+                found = api("channels", part="snippet", forHandle=ch).get("items", [])
+                if not found:
+                    print(f"  YouTube 找不到頻道：{ch}")
+                    continue
+                cid = found[0]["id"]
+                title_ch = found[0]["snippet"]["title"]
+            else:                                          # 頻道名稱：用搜尋找第一個（可能找錯）
+                found = api("search", part="snippet", q=ch, type="channel", maxResults=1).get("items", [])
+                if not found:
+                    print(f"  YouTube 找不到頻道：{ch}")
+                    continue
+                cid = found[0]["snippet"]["channelId"]
+                title_ch = found[0]["snippet"]["channelTitle"]                        
             uploads = "UU" + cid[2:]                       # 每個頻道的「所有上傳影片」清單
             items, token = [], None
             for _ in range(max(1, pages)):                 # 一頁最多 50 支；要補舊影片就多抓幾頁
