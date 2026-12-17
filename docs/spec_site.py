@@ -5,8 +5,8 @@
   python docs/spec_site.py --out 某處/index.html --date 2026-11-30
 
 網頁內容從哪裡來：
-  1. docs/spec/*.md（手寫）：介面與方向、進度紀錄、檔案與資料流。每個「## 標題」變成左側目錄的一項。
-     要改說明文字就改這幾個檔案；每日排程會在「進度紀錄」的表格最上面加一列。
+  1. docs/spec/*.md（手寫）：01 網站在講什麼、02 背後的機器、03 自己動手改、04 進度紀錄、05 名詞小辭典。
+     每個「## 標題」變成左側目錄的一項；要改說明文字就改這幾個檔案；每日排程會在 04 的進度表最上面加一列。
   2. docs/spec_map.py（自動）：每一頁、每個區塊在 app.py 第幾行、讀哪些資料、畫面元件、主要計算。
   3. app.py 裡的 PAGES、CHAPTERS、SOURCES、RELATED（自動）：每一頁回答的問題、屬於哪一章、資料來源、相關頁面。
 只用 Python 內建功能（不用另外安裝套件），也不用連資料庫。
@@ -29,7 +29,6 @@ esc = html.escape
 TITLE = "NBA 數據分析｜系統規格說明書"
 SITE = "https://nba-champions-zhen.streamlit.app"
 REPO = "https://github.com/zhen-0825/nba-champions-analysis"
-GROUP_NAMES = {"01": "一、介面與方向", "02": "二、進度紀錄", "03": "五、檔案與資料流"}
 
 
 # ---------------------------------------------------------------- 讀 app.py 的設定
@@ -249,6 +248,15 @@ pre code{background:none;padding:0;white-space:pre}
 .copy{position:absolute;top:8px;right:8px;font:12px var(--f-body);padding:3px 10px;border-radius:5px;border:1px solid var(--line);background:var(--surface);color:var(--muted);cursor:pointer}
 .copy:hover{color:var(--accent);border-color:var(--accent)}
 .top{margin:20px 0 0;font-size:13px}
+h3.num{font-size:17px;margin:24px 0 8px;padding-bottom:4px;border-bottom:1px dashed var(--line)}
+.plain{margin:8px 0;max-width:52rem}
+.part-lead{margin:10px 0 0}
+ul.steps{list-style:none;margin:6px 0;padding:4px 0 4px 14px;border-left:3px solid var(--accent-soft)}ul.steps li{margin:3px 0}
+ul.calc{margin:4px 0;padding-left:1.3em;font-size:14.5px}ul.calc li{margin:3px 0}
+ul.calc code,.plain code{font-family:var(--f-mono);font-size:.84em;background:var(--code-bg);padding:1px 4px;border-radius:4px}
+dl.src{display:grid;grid-template-columns:5em 1fr;gap:4px 12px;margin:8px 0;padding:12px 14px;background:var(--surface);border:1px solid var(--line);border-radius:8px;font-size:14.5px}
+dl.src dt{color:var(--muted);font-weight:700}dl.src dd{margin:0}
+details.more{margin:8px 0}details.more summary{cursor:pointer;color:var(--accent);font-size:14.5px;padding:6px 0}
 .foot{margin-top:72px;padding-top:14px;border-top:1px solid var(--line);font-size:13px;color:var(--muted)}
 @media (max-width:900px){
 .shell{grid-template-columns:minmax(0,1fr);gap:0}
@@ -309,14 +317,55 @@ def code_cell(items, n=6):
     return "<br>".join(shown) + more
 
 
+def hypotheses():
+    """app.py 裡每一個 hypothesis("問題", "假設") 的行數與文字（f 字串裡算出來的部分用「…」代替）"""
+    src = open(os.path.join(ROOT, "app.py"), encoding="utf-8").read()
+    out = []
+
+    def text(node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, ast.JoinedStr):
+            return "".join(v.value if isinstance(v, ast.Constant) else "…" for v in node.values)
+        return ""
+    for n in ast.walk(ast.parse(src)):
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "hypothesis" and len(n.args) >= 2:
+            out.append((n.lineno, text(n.args[0]), text(n.args[1])))
+    return out
+
+
+def tables_in(sections):
+    """這一頁讀了哪些資料表（從 spec_map 的「讀哪些資料」欄位抓括號裡的表名）"""
+    seen = []
+    for s_ in sections:
+        for d in s_["data"]:
+            for t in re.findall(r"（([^）]+)）", d):
+                for x in re.split(r"[、,，]\s*", t):
+                    x = x.strip("` ")
+                    if re.fullmatch(r"[a-z_0-9]+", x) and x not in seen:
+                        seen.append(x)
+    return seen
+
+
+PARTS = [  # (編號, 標題, 一句話, 來源)
+    ("1", "第一部　網站在講什麼故事", "先看懂整個網站要回答什麼、讀者怎麼走、每一頁為什麼長這樣。", "01"),
+    ("2", "第二部　每一頁怎麼做出來的", "照讀者的旅程，一頁一節：這頁回答什麼、讀者看到什麼、資料怎麼算、程式在哪裡。", "pages"),
+    ("3", "第三部　背後的機器", "資料從哪裡來、存在哪裡、每個程式檔做什麼、網站怎麼跑起來。", "02"),
+    ("4", "第四部　自己動手改", "最常遇到的修改，一步一步照做。", "03"),
+    ("5", "第五部　進度紀錄", "現在的狀態、每天做了什麼、等你決定的事。", "04"),
+    ("A", "附錄 A　程式模組", "season_stats.py、stories.py、factcheck.py 每個函式做什麼（取自程式裡的說明文字）。", "modules"),
+    ("B", "附錄 B　名詞小辭典", "規格書裡出現的專有名詞，各用一句白話解釋。", "05"),
+]
+
+
 def build(today):
     info = spec_map.collect()
     cfg = app_config()
     page_info = {p[1]: p for p in cfg["pages"]}
     chapter_of = {pg: ch for ch, pgs in cfg["chapters"].items() for pg in pgs}
     home = cfg["home"]
+    hyps = hypotheses()
 
-    # 頁面依網站順序排：首頁 → 左側入口 → 冠軍故事（依章節）→ 資料與探索 → 其他
     found = {p["name"]: p for p in info["pages"]}
     order = [home, "每日戰報", "奪冠列車", "焦點人物"]
     order += [pg for pgs in cfg["chapters"].values() for pg in pgs]
@@ -325,12 +374,12 @@ def build(today):
     pid = {name: f"page-{k + 1:02d}" for k, name in enumerate(order)}
 
     def group_of(name):
-        if name == home:
-            return "首頁", ""
+        if name in (home, "每日戰報", "奪冠列車", "焦點人物"):
+            return "本季故事"
         if name in chapter_of:
-            return "冠軍故事", chapter_of[name]
+            return "冠軍故事・" + chapter_of[name]
         p = page_info.get(name)
-        return (p[0] if p else "其他"), ""
+        return p[0] if p else "其他"
 
     md = {}
     for fn in sorted(os.listdir(os.path.join(HERE, "spec"))):
@@ -338,127 +387,83 @@ def build(today):
             md[fn[:2]] = md_sections(os.path.join(HERE, "spec", fn))
 
     rail, body = [], []
-    # ---- 手寫章節（01、02）
-    def md_group(key, prefix):
-        items = md.get(key, [])
-        if not items:
-            return
-        rail.append(f"<h3>{esc(GROUP_NAMES.get(key, key))}</h3><ul>")
-        body.append(f'<h2 class="group-title">{esc(GROUP_NAMES.get(key, key))}</h2>')
-        for k, (t, h, _) in enumerate(items, 1):
+    first_id = {}
+
+    def part_head(no, title, lead):
+        rail.append(f"<h3>{esc(title)}</h3><ul>")
+        body.append(f'<h2 class="group-title">{esc(title)}</h2><p class="lead part-lead">{esc(lead)}</p>')
+
+    def md_part(no, key, prefix):
+        for k, (t, h, _) in enumerate(md.get(key, []), 1):
             aid = f"{prefix}-{k}"
-            no = f"{int(key) if key != '03' else 5}.{k}"
-            rail.append(f'<li><a href="#{aid}"><span class="toc-no">{no}</span><span class="toc-t">{esc(t)}</span></a></li>')
+            first_id.setdefault(no, aid)
+            label = f"{no}.{k}"
+            rail.append(f'<li><a href="#{aid}"><span class="toc-no">{label}</span><span class="toc-t">{esc(t)}</span></a></li>')
             body.append(f'<article class="item" id="{aid}"><header class="item-head"><p class="eyebrow">'
-                        f'<span class="no">{no}</span><span class="badge">手寫說明</span></p><h2>{esc(t)}</h2></header>'
+                        f'<span class="no">{label}</span></p><h2>{esc(t)}</h2></header>'
                         f'<div class="prose">{h}</div><p class="top"><a href="#overview">回到總覽</a></p></article>')
+
+    for no, title, lead, src in PARTS:
+        part_head(no, title, lead)
+        if src == "pages":
+            last_g = None
+            for k, name in enumerate(order, 1):
+                p = found[name]
+                g = group_of(name)
+                if g != last_g:
+                    rail.append(f"</ul><h4>{esc(g)}</h4><ul>")
+                    last_g = g
+                aid = pid[name]
+                first_id.setdefault(no, aid)
+                rail.append(f'<li><a href="#{aid}"><span class="toc-no">{k:02d}</span><span class="toc-t">{esc(name)}</span></a></li>')
+                body.append(page_article(k, name, p, g, page_info.get(name), cfg, hyps, pid, home))
+        elif src == "modules":
+            for m in info["modules"]:
+                aid = f"mod-{m['mod']}"
+                first_id.setdefault(no, aid)
+                rail.append(f'<li><a href="#{aid}"><span class="toc-no">{m["mod"]}.</span><span class="toc-t">{esc(m["path"])}</span></a></li>')
+                rows = "".join(f'<tr><td><code>{esc(fn)}</code></td><td class="ln">{line}</td><td>{esc(doc) or "—"}</td></tr>'
+                               for fn, line, doc in m["funcs"])
+                body.append(f'<article class="item" id="{aid}"><header class="item-head"><p class="eyebrow"><span class="no">{m["mod"]}.</span>'
+                            f'<span class="badge auto">自動產生</span></p><h2>{esc(m["path"])}</h2><p class="meta">'
+                            f'<span><b>{m["lines"]}</b> 行</span><span><b>{len(m["funcs"])}</b> 個函式</span>'
+                            f'<span>app.py 裡寫成 <b>{m["mod"]}.函式名</b></span></p></header>'
+                            f'<div class="tbl"><table><thead><tr><th>函式</th><th>行</th><th>做什麼</th></tr></thead>'
+                            f'<tbody>{rows}</tbody></table></div><p class="top"><a href="#overview">回到總覽</a></p></article>')
+        else:
+            md_part(no, src, {"01": "story", "02": "engine", "03": "howto", "04": "log", "05": "terms"}[src])
         rail.append("</ul>")
-
-    md_group("01", "intro")
-    md_group("02", "log")
-
-    # ---- 各頁怎麼做出來的（自動）
-    rail.append("<h3>三、各頁怎麼做出來的</h3>")
-    body.append('<h2 class="group-title">三、各頁怎麼做出來的</h2>'
-                '<p class="lead" style="margin-top:12px">每一頁一節：這頁回答的問題、在 <code>app.py</code> 第幾行、'
-                '每個區塊（網頁上看到的標題）讀哪些資料、用哪些畫面元件、主要計算。這一部分由 '
-                '<code>docs/spec_map.py</code> 讀程式自動產生，程式改了，下次更新就跟著改。'
-                '在 VS Code 按 <code>Ctrl</code>＋<code>G</code> 輸入行數，就會跳到那一行。</p>')
-    last_group = None
-    rail.append("<ul>")
-    for k, name in enumerate(order, 1):
-        p = found[name]
-        grp, ch = group_of(name)
-        gl = grp + (f"・{ch}" if ch else "")
-        if gl != last_group and grp in ("冠軍故事", "資料與探索"):
-            rail.append(f"</ul><h4>{esc(gl)}</h4><ul>")
-        last_group = gl
-        aid = pid[name]
-        rail.append(f'<li><a href="#{aid}"><span class="toc-no">{k:02d}</span><span class="toc-t">{esc(name)}</span></a></li>')
-        rng = "、".join(f"{a}–{b}" for a, b in p["spans"])
-        n_lines = sum(b - a + 1 for a, b in p["spans"])
-        pi = page_info.get(name)
-        q, d = (pi[2], pi[3]) if pi else (("這一季有什麼故事？", "每天用數據挑 3 則本季故事，下面是 5 個入口小卡與冠軍故事的重點發現。")
-                                         if name == home else ("", ""))
-        h = [f'<article class="item" id="{aid}"><header class="item-head"><p class="eyebrow"><span class="no">頁 {k:02d}</span>'
-             f'<span class="badge">{esc(gl)}</span><span class="badge auto">自動產生</span></p><h2>{esc(name)}</h2>'
-             f'<p class="meta"><span>程式位置 <b>app.py 第 {rng} 行</b></span><span>共 <b>{n_lines:,}</b> 行</span>'
-             f'<span><b>{len(p["sections"])}</b> 個區塊</span></p></header>']
-        if q:
-            h.append(f'<div class="q"><div class="ql">這頁回答</div><div class="qt">{esc(q)}</div>'
-                     f'<div class="qd">{esc(d)}</div></div>')
-        rows = "".join(
-            f'<tr><td data-l="區塊">{esc(s["title"])}</td><td class="ln" data-l="行數">{s["a"]}–{s["b"]}</td>'
-            f'<td data-l="讀哪些資料">{code_cell(s["data"], 4)}</td>'
-            f'<td data-l="畫面元件">{esc("、".join(s["ui"])) or "—"}</td><td data-l="主要計算">{code_cell(s["calc"], 6)}</td></tr>'
-            for s in p["sections"])
-        h.append('<p class="sub">每個區塊怎麼做</p><div class="tbl sec"><table><thead><tr><th>區塊</th><th>行數</th>'
-                 f'<th>讀哪些資料</th><th>畫面元件</th><th>主要計算（函式：做什麼）</th></tr></thead><tbody>{rows}</tbody></table></div>')
-        src = cfg["sources"].get(name)
-        if src:
-            labels = ["資料表", "範圍", "怎麼算"]
-            srows = "".join(f"<tr><td class='no'>{labels[i] if i < 3 else ''}</td><td>{esc(str(v))}</td></tr>"
-                            for i, v in enumerate(src if isinstance(src, (list, tuple)) else [src]))
-            h.append(f'<p class="sub">資料來源與算法（網頁頁尾也看得到）</p><div class="tbl"><table><tbody>{srows}</tbody></table></div>')
-        rel = cfg["related"].get(name)
-        if rel:
-            li = "".join(f'<li><a href="#{pid[r[0]]}">{esc(r[0])}</a>：{esc(r[1])}</li>' if r[0] in pid
-                         else f"<li>{esc(r[0])}：{esc(r[1])}</li>" for r in rel if isinstance(r, (list, tuple)) and len(r) >= 2)
-            h.append(f'<p class="sub">相關頁面</p><ul class="rel">{li}</ul>')
-        h.append('<p class="top"><a href="#overview">回到總覽</a></p></article>')
-        body.append("".join(h))
-    rail.append("</ul>")
-
-    # ---- 程式模組函式表（自動）
-    rail.append("<h3>四、程式模組</h3><ul>")
-    body.append('<h2 class="group-title">四、程式模組</h2>')
-    mod_desc = {"ss": "本季數據怎麼算（只用 pandas）", "sto": "把數據寫成故事", "fc": "新聞說法與一週前判斷的查核"}
-    for m in info["modules"]:
-        aid = f"mod-{m['mod']}"
-        rail.append(f'<li><a href="#{aid}"><span class="toc-no">{m["mod"]}.</span><span class="toc-t">{esc(m["path"])}</span></a></li>')
-        rows = "".join(f'<tr><td><code>{esc(fn)}</code></td><td class="ln">{line}</td><td>{esc(doc) or "—"}</td></tr>'
-                       for fn, line, doc in m["funcs"])
-        body.append(f'<article class="item" id="{aid}"><header class="item-head"><p class="eyebrow"><span class="no">{m["mod"]}.</span>'
-                    f'<span class="badge auto">自動產生</span></p><h2>{esc(m["path"])}</h2><p class="meta">'
-                    f'<span><b>{m["lines"]}</b> 行</span><span><b>{len(m["funcs"])}</b> 個函式</span>'
-                    f'<span>app.py 裡寫成 <b>{m["mod"]}.函式名</b></span><span>{esc(mod_desc.get(m["mod"], ""))}</span></p></header>'
-                    f'<div class="tbl"><table><thead><tr><th>函式</th><th>行</th><th>做什麼（取自函式的說明文字）</th></tr></thead>'
-                    f'<tbody>{rows}</tbody></table></div><p class="top"><a href="#overview">回到總覽</a></p></article>')
-    rail.append("</ul>")
-
-    md_group("03", "file")
 
     # ---- 總覽
     n_sec = sum(len(p["sections"]) for p in info["pages"])
     n_fn = sum(len(m["funcs"]) for m in info["modules"])
-    groups = "".join(
-        f"<li><a href='#{a}'>{esc(t)}</a>：{esc(d)}</li>" for a, t, d in [
-            ("intro-1", "一、介面與方向", "網站要回答什麼、六個入口、每頁的固定結構、圖表規則"),
-            ("log-1", "二、進度紀錄", "11/24 以後每天做了什麼、合併了沒、等你決定的事"),
-            (pid[order[0]], "三、各頁怎麼做出來的", f"{len(order)} 頁、{n_sec} 個區塊，每個區塊對到 app.py 的行數"),
-            ("mod-ss", "四、程式模組", f"season_stats.py、stories.py、factcheck.py 的 {n_fn} 個函式"),
-            ("file-1", "五、檔案與資料流", "資料從哪裡來、存在哪些表、每個程式檔做什麼、Streamlit 怎麼執行"),
-        ])
+    parts_rows = "".join(f'<tr><td class="no"><a href="#{first_id.get(no, "overview")}">{esc(t)}</a></td><td>{esc(l)}</td></tr>'
+                         for no, t, l, _ in PARTS)
+    want = [("想知道網站要回答什麼", "story-1"), ("網頁上某一塊是哪幾行程式做的", pid[order[0]]),
+            ("某個數字怎麼算出來", pid[order[0]]), ("圖的字被切掉、縮排錯誤要怎麼修", "howto-1"),
+            ("最近改了什麼、還有什麼沒上傳", "log-1"), ("看不懂某個名詞", "terms-1")]
+    want_rows = "".join(f'<tr><td>{esc(a)}</td><td><a href="#{b}">{esc(b_t)}</a></td></tr>' for (a, b), b_t in zip(
+        want, ["第一部", "第二部：找到那一頁的「4. 程式在哪裡」", "第二部：那一頁的「3. 資料從哪裡來、怎麼算」",
+               "第四部", "第五部", "附錄 B"]))
     overview = f"""<section class="ov" id="overview">
 <h1>{esc(TITLE)}</h1>
-<p class="lead">這份規格書說明 <a href="{SITE}">NBA 冠軍數據分析網站</a> 的每一頁在回答什麼、畫面上每一個區塊是哪幾行程式做出來的，
-以及資料從哪裡來。左側目錄可以點開／收起，也可以輸入關鍵字篩選（例如「背靠背」「recap_team_games」「radar」）。</p>
+<p class="lead">這份規格書說明 <a href="{SITE}">NBA 冠軍數據分析網站</a> 在講什麼故事、每一頁怎麼用程式做出來、資料從哪裡來，以及想改的時候怎麼改。
+寫法跟「動作即時回饋系統知識庫」一樣：每一節先講一句話重點，再用白話解釋，最後才是程式細節。</p>
 <div class="stats"><span>網站頁面 <b>{len(order)}</b></span><span>區塊 <b>{n_sec}</b></span>
 <span>app.py <b>{info['app_lines']:,}</b> 行</span><span>模組函式 <b>{n_fn}</b></span><span>更新 <b>{esc(today)}</b></span></div>
-<h2>怎麼讀</h2>
-<ol><li>想知道網頁上某一塊怎麼做：在左側找到那一頁 → 看「每個區塊怎麼做」表格的行數 → 在 VS Code 按 <code>Ctrl</code>＋<code>G</code> 輸入行數。</li>
-<li>想知道一個函式在算什麼：到「四、程式模組」，或在篩選框輸入函式名稱。</li>
-<li>想知道最近改了什麼：看「二、進度紀錄」。</li></ol>
-<h2>五個部分</h2><ul>{groups}</ul>
-<h2>怎麼更新這份規格書</h2>
-<p>每日排程會自動更新。自己手動更新的話，在專案資料夾執行下面這行，會產生 <code>spec.html</code>：</p>
+<h2>這份規格書的順序</h2>
+<p>跟讀者逛網站的順序一樣：先知道網站要講什麼（第一部），再一頁一頁看怎麼做（第二部），然後看背後的資料怎麼流（第三部）。第四部是動手改的步驟，第五部是進度。</p>
+<div class="tbl"><table><tbody>{parts_rows}</tbody></table></div>
+<h2>你想做什麼，就看哪裡</h2>
+<div class="tbl"><table><thead><tr><th>我想…</th><th>看這裡</th></tr></thead><tbody>{want_rows}</tbody></table></div>
+<h2>怎麼保持最新</h2>
+<p>第二部和附錄 A 是程式自動讀 <code>app.py</code> 產生的，程式改了，每日排程就會跟著更新；第一、三、四、五部和附錄 B 寫在 <code>docs/spec/</code> 的 .md 檔。自己更新的話，在專案資料夾執行：</p>
 <pre><code class="language-text">python docs/spec_site.py</code></pre>
-<p>三、四部分是讀程式自動產生的，不用手改；一、二、五部分的文字在 <code>docs/spec/</code> 的三個 .md 檔，要改說明就改那裡。</p>
 </section>"""
 
     nav_html = (f'<nav class="rail" aria-label="目錄"><p class="brand">{esc(TITLE)}</p><details id="railbox" open>'
                 f'<summary>目錄（點開／收起）</summary><input id="filter" type="search" placeholder="篩選：例如 背靠背、radar、recap" '
-                f'aria-label="篩選目錄"><a class="overview-link" href="#overview">總覽與說明</a>' + "".join(rail) + "</details></nav>")
+                f'aria-label="篩選目錄"><a class="overview-link" href="#overview">總覽：怎麼讀這份規格書</a>' + "".join(rail) + "</details></nav>")
     foot = (f'<p class="foot">自動產生於 {esc(today)}・程式：<a href="{REPO}">{REPO.split("github.com/")[1]}</a>'
             f'・產生器：<code>docs/spec_site.py</code></p>')
     return f"""<!DOCTYPE html>
@@ -471,6 +476,73 @@ def build(today):
 <body><div class="shell">{nav_html}<main><div class="col">{overview}{"".join(body)}{foot}</div></main></div>
 <script>{JS}</script></body></html>
 """
+
+
+def page_article(k, name, p, group, pi, cfg, hyps, pid, home):
+    """第二部的一節：照知識庫的寫法，1. 一句話重點 → 2. 讀者看到什麼 → 3. 資料怎麼算 → 4. 程式在哪裡 → 5. 相關頁面"""
+    rng = "、".join(f"{a}–{b}" for a, b in p["spans"])
+    n_lines = sum(b - a + 1 for a, b in p["spans"])
+    if pi:
+        q, d = pi[2], pi[3]
+    elif name == home:
+        q, d = "這一季有什麼故事？", "每天用數據挑 3 則本季故事，下面是 5 個入口小卡與冠軍故事的重點發現。"
+    else:
+        q, d = "", ""
+    hy = next((h for h in hyps if any(a <= h[0] <= b for a, b in p["spans"])), None)
+    h = [f'<article class="item" id="{pid[name]}"><header class="item-head"><p class="eyebrow"><span class="no">頁 {k:02d}</span>'
+         f'<span class="badge">{esc(group)}</span></p><h2>{esc(name)}</h2>'
+         f'<p class="meta"><span>app.py 第 <b>{rng}</b> 行</span><span><b>{len(p["sections"])}</b> 個區塊</span></p></header>']
+    # 1. 一句話重點
+    h.append('<h3 class="num">1. 一句話重點</h3>')
+    if q:
+        h.append(f'<div class="q"><div class="ql">這頁回答</div><div class="qt">{esc(q)}</div>'
+                 + (f'<div class="qd"><b>我們的假設：</b>{esc(hy[2])}</div>' if hy and hy[2] else "") + "</div>")
+    if d:
+        h.append(f'<p class="plain"><b>白話：</b>{esc(d)}</p>')
+    # 2. 讀者會看到什麼
+    steps = [s_["title"] for s_ in p["sections"] if s_["title"] not in ("頁首與選單", "（整頁）")]
+    h.append('<h3 class="num">2. 讀者會看到什麼</h3>')
+    if steps:
+        h.append('<p class="plain">由上往下，依序是：</p><ul class="steps">' + "".join(f"<li>{esc(t)}</li>" for t in steps) + "</ul>")
+    else:
+        h.append('<p class="plain">這一頁沒有分區塊，整頁一次呈現。</p>')
+    # 3. 資料從哪裡來、怎麼算
+    h.append('<h3 class="num">3. 資料從哪裡來、怎麼算</h3>')
+    src = cfg["sources"].get(name)
+    if src and isinstance(src, (list, tuple)):
+        labels = ["資料表", "範圍", "怎麼算"]
+        h.append('<dl class="src">' + "".join(f"<dt>{labels[i]}</dt><dd>{esc(str(v))}</dd>" for i, v in enumerate(src[:3])) + "</dl>")
+    tbs = tables_in(p["sections"])
+    if tbs:
+        h.append('<p class="plain"><b>程式實際讀的資料表：</b>' + "、".join(f"<code>{esc(t)}</code>" for t in tbs) + "</p>")
+    calcs = []
+    for s_ in p["sections"]:
+        for c in s_["calc"]:
+            if c not in calcs:
+                calcs.append(c)
+    if calcs:
+        h.append('<p class="plain"><b>主要計算：</b></p><ul class="calc">' + "".join(f"<li>{inline(c)}</li>" for c in calcs[:8]) + "</ul>")
+    if not (src or tbs or calcs):
+        h.append('<p class="plain">這一頁直接畫出讀進來的資料，沒有額外計算。</p>')
+    # 4. 程式在哪裡
+    rows = "".join(
+        f'<tr><td data-l="區塊">{esc(s_["title"])}</td><td class="ln" data-l="行數">{s_["a"]}–{s_["b"]}</td>'
+        f'<td data-l="讀哪些資料">{code_cell(s_["data"], 4)}</td>'
+        f'<td data-l="畫面元件">{esc("、".join(s_["ui"])) or "—"}</td><td data-l="主要計算">{code_cell(s_["calc"], 6)}</td></tr>'
+        for s_ in p["sections"])
+    h.append('<h3 class="num">4. 程式在哪裡</h3>'
+             f'<p class="plain">整頁在 <code>app.py</code> 第 {rng} 行，共 {n_lines:,} 行。在 VS Code 按 <code>Ctrl</code>＋<code>G</code> 輸入行數就會跳過去。</p>'
+             f'<details class="more"><summary>展開每個區塊的程式位置（{len(p["sections"])} 個）</summary>'
+             '<div class="tbl sec"><table><thead><tr><th>區塊</th><th>行數</th><th>讀哪些資料</th><th>畫面元件</th>'
+             f'<th>主要計算（函式：做什麼）</th></tr></thead><tbody>{rows}</tbody></table></div></details>')
+    # 5. 相關頁面
+    rel = cfg["related"].get(name)
+    if rel:
+        li = "".join(f'<li><a href="#{pid[r[0]]}">{esc(r[0])}</a>：{esc(r[1])}</li>' if r[0] in pid
+                     else f"<li>{esc(r[0])}：{esc(r[1])}</li>" for r in rel if isinstance(r, (list, tuple)) and len(r) >= 2)
+        h.append(f'<h3 class="num">5. 相關頁面</h3><ul class="rel">{li}</ul>')
+    h.append('<p class="top"><a href="#overview">回到總覽</a></p></article>')
+    return "".join(h)
 
 
 def check(page):
