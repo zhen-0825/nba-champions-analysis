@@ -6850,7 +6850,7 @@ if PAGE == "主場與客場":
             fig.add_shape(type="line", x0=0, y0=0, x1=1, y1=1, line=dict(color=MUTED, dash="dot", width=1))
             fig.update_xaxes(title="客場勝率", tickformat=".0%", range=[0, 1])
             fig.update_yaxes(title="主場勝率", tickformat=".0%", range=[0, 1])
-            st.plotly_chart(style(fig, 460), width="stretch")
+            st.plotly_chart(style(fig, 460), width="stretch", config={"displayModeBar": False})
         ga = G1["adv"]
         lines, chk_ = [], None
         if "冠軍" in ga:
@@ -6885,7 +6885,7 @@ if PAGE == "主場與客場":
         fig.add_hline(y=0, line=dict(color=INK_2, width=1))
         fig.update_xaxes(type="category", categoryorder="array", categoryarray=seas)
         fig.update_yaxes(title="主場勝率 − 客場勝率（百分點）")
-        st.plotly_chart(style(fig, 340), width="stretch")
+        st.plotly_chart(style(fig, 340), width="stretch", config={"displayModeBar": False})
         if len(per) >= 6:
             normal = per[~per.index.isin(list(NO_CROWD))]
             early, late = normal.iloc[:5].mean(), normal.iloc[-5:].mean()
@@ -7257,15 +7257,20 @@ if PAGE == "得分穩定度":
             T = c_.sort_values("season")
             nice_table(pd.DataFrame({
                 "球季": T["season"], "冠軍": [ALL_ZH.get(a, a) for a in T["abbreviation"]], "_key": T["abbreviation"],
-                "球員": T["player_name"], "場數": [f"{v:.0f}" for v in T["gp"]],
-                "場均": [f"{v:.1f}" for v in T["ppg"]], "標準差": [f"{v:.1f}" for v in T["sd_pts"]],
-                "起伏": [f"{v:.0%}" for v in T["cv"]], "比同水準": [f"{v * 100:+.1f}" for v in T["cv_res"]],
+                "球員": T["player_name"], "場均": [f"{v:.1f}" for v in T["ppg"]],
+                "起伏": [f"{v:.0%}" for v in T["cv"]], "比同水準（百分點）": [f"{v * 100:+.1f}" for v in T["cv_res"]],
                 "低迷場": [f"{v:.0%}" for v in T["low_rate"]],
-                "爆發場": [fmt(v, ".0%") for v in T["high_rate"]],
-                "單場最低～最高": [f"{fmt(a, '.0f')}～{fmt(b, '.0f')}" for a, b in zip(T.get("min_pts", T["gp"] * float("nan")),
-                                                                      T.get("max_pts", T["gp"] * float("nan")))],
-            }), num_cols=("場數", "場均", "標準差", "起伏", "比同水準", "低迷場", "爆發場", "單場最低～最高"),
-                signed_cols=("比同水準",), dot_col="冠軍", colors=TEAM_COLORS)
+            }), num_cols=("場均", "起伏", "比同水準（百分點）", "低迷場"),
+                signed_cols=("比同水準（百分點）",), dot_col="冠軍", colors=TEAM_COLORS)
+            with st.expander("看完整數字（場數、標準差、爆發場、單場最低～最高）"):
+                nice_table(pd.DataFrame({
+                    "球季": T["season"], "冠軍": [ALL_ZH.get(a, a) for a in T["abbreviation"]], "_key": T["abbreviation"],
+                    "球員": T["player_name"], "場數": [f"{v:.0f}" for v in T["gp"]],
+                    "標準差": [f"{v:.1f}" for v in T["sd_pts"]], "爆發場": [fmt(v, ".0%") for v in T["high_rate"]],
+                    "單場最低～最高": [f"{fmt(a, '.0f')}～{fmt(b, '.0f')}" for a, b in zip(T.get("min_pts", T["gp"] * float("nan")),
+                                                                          T.get("max_pts", T["gp"] * float("nan")))],
+                }), num_cols=("場數", "標準差", "爆發場", "單場最低～最高"), dot_col="冠軍", colors=TEAM_COLORS)
+                st.caption("爆發場＝得分到自己這一季平均的 1.5 倍以上；標準差＝每場得分離平均差多少（分）。")
 
 
 # ---------- 月份趨勢：冠軍是不是越打越好？（2026-11-05）----------
