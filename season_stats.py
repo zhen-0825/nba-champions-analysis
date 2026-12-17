@@ -1546,3 +1546,84 @@ def champ_loss_drop(wl, champs):
         z = (w[c] - l_[c]) / w[f"sd_{c}"].where(w[f"sd_{c}"] > 0) * (1 if up else -1)
         out[n] = z.dropna().median()
     return pd.Series(out).dropna(), int(len(w.index.intersection(l_.index)))
+
+# ===== 三節打完：落後還贏得回來嗎（本季故事 2026-12-17）=====
+def _periods(s):
+    """把「28,30,25,27」這種每節得分的文字換成數字串列；讀不懂就回傳空串列。"""
+    try:
+        return [int(float(x)) for x in str(s).split(",") if x.strip() != ""]
+    except ValueError:
+        return []
+
+
+def third_quarter_turns(flow):
+    """三節打完（12/17）：每隊本季例行賽三節打完落後幾場、最後逆轉贏了幾場；三節打完領先幾場、最後被逆轉輸了幾場。
+    flow＝pbp_game_flow（一場一列，home_periods／away_periods＝每節得分）。回傳 (每隊一列的表, 每場兩列的明細)。"""
+    if flow is None or flow.empty or "home_periods" not in flow:
+        return pd.DataFrame(), pd.DataFrame()
+    f = flow.copy()
+    if "season_type" in f:
+        f = f[f["season_type"] == "Regular Season"]
+    if "score_check" in f:                       # 逐回合比分和官方對不上的比賽不算
+        f = f[f["score_check"].map(lambda v: str(v).strip().lower() not in ("false", "f", "0"))]
+    rows = []
+    for _, r in f.iterrows():
+        hp, ap = _periods(r.get("home_periods")), _periods(r.get("away_periods"))
+        if len(hp) < 4 or len(ap) < 4:           # 四節還沒齊（資料不完整）就不算
+            continue
+        h3, a3 = sum(hp[:3]), sum(ap[:3])        # 三節打完的比分
+        hf, af = sum(hp), sum(ap)                # 最後比分（含延長賽）
+        if hf == af:
+            continue
+        for team, opp, lead, win, home in [(r["home_abbr"], r["away_abbr"], h3 - a3, hf > af, True),
+                                           (r["away_abbr"], r["home_abbr"], a3 - h3, af > hf, False)]:
+            rows.append({"game_id": r.get("game_id"), "game_date": r.get("game_date"), "abbreviation": team,
+                         "opp": opp, "lead3": lead, "win": int(win), "home": home})
+    G = pd.DataFrame(rows)
+    if G.empty:
+        return pd.DataFrame(), G
+    G["behind"] = G["lead3"] < 0
+    G["ahead"] = G["lead3"] > 0
+    G["comeback"] = G["behind"] & (G["win"] == 1)     # 三節落後、最後贏了
+    G["blown"] = G["ahead"] & (G["win"] == 0)         # 三節領先、最後輸了
+    out = G.groupby("abbreviation").agg(
+        n=("win", "size"), n_behind=("behind", "sum"), cw=("comeback", "sum"),
+        n_ahead=("ahead", "sum"), blown=("blown", "sum")).reset_index()
+    out["comeback_pct"] = out["cw"] / out["n_behind"].where(out["n_behind"] > 0)
+    out["hold_pct"] = (out["n_ahead"] - out["blown"]) / out["n_ahead"].where(out["n_ahead"] > 0)
+    big = G[G["comeback"]].groupby("abbreviation")["lead3"].min().mul(-1)    # 逆轉過最多落後幾分
+    out["big_cb"] = out["abbreviation"].map(big)
+    return out, G
+
+
+def comeback_by_deficit(G):
+    """全聯盟：三節打完落後 1～5 分、6～10 分、超過 10 分，最後逆轉的比例（每一場只看落後的那一隊）。"""
+    if G is None or G.empty:
+        return pd.DataFrame()
+    b = G[G["behind"]].copy()
+    b["grp"] = pd.cut(-b["lead3"], [0, 5, 10, 999], labels=["落後 1～5 分", "落後 6～10 分", "落後超過 10 分"])
+    return b.groupby("grp", observed=False)["win"].agg(["size", "mean"]).reset_index()
+
+
+def champ_series_behind(tgh, champs):
+    """歷屆冠軍季後賽的每一個系列賽（12/17）：中途有沒有落後過（例如 0 比 1、1 比 2）。
+    tgh＝team_games 加上 games 的日期與球季（和 champ_home_road 同一份）。回傳一個系列賽一列。"""
+    if tgh is None or tgh.empty or champs is None or champs.empty or "matchup" not in tgh:
+        return pd.DataFrame()
+    d = tgh[tgh["season_type"] == "Playoffs"].copy()
+    d["team_id"] = pd.to_numeric(d["team_id"], errors="coerce")
+    c = champs[["season", "team_id", "abbreviation"]].copy()
+    c["team_id"] = pd.to_numeric(c["team_id"], errors="coerce")
+    d = d.merge(c, on=["season", "team_id"]).dropna(subset=["game_date"])
+    if d.empty:
+        return pd.DataFrame()
+    d = d.sort_values(["season", "game_date"])
+    d["opp"] = d["matchup"].astype(str).str.split().str[-1]
+    d["win"] = (d["wl"] == "W").astype(int)
+    d["lose"] = 1 - d["win"]
+    d["rnd"] = (d["opp"] != d.groupby("season")["opp"].shift()).groupby(d["season"]).cumsum()   # 對手換了＝下一輪
+    k = ["season", "rnd"]
+    d["behind"] = d.groupby(k)["lose"].cumsum() > d.groupby(k)["win"].cumsum()   # 這一場打完，系列賽是落後的
+    s = (d.groupby(["season", "abbreviation", "rnd", "opp"])
+         .agg(w=("win", "sum"), l=("lose", "sum"), behind=("behind", "any")).reset_index())
+    return s[s["w"] == 4].reset_index(drop=True)

@@ -2795,6 +2795,66 @@ if PAGE == "奪冠列車":
                 st.caption("依冠軍指數排序。「投籃也輸」＝輸球的比賽裡，有效命中率也比對手低的場數，其他三欄同理；"
                            "一場輸球可能好幾件事都輸，所以四欄加起來會比輸球場數多。打平的不算輸。")
 
+        # ===== 21. 三節打完：落後還贏得回來嗎（本季故事 2026-12-17）=====
+        @st.cache_data(ttl=900, show_spinner="讀取本季比賽走勢中…")
+        def load_pbp_flow_season(season):
+            """本季所有比賽的走勢摘要（pbp_game_flow，一場一列；含每節得分）"""
+            return _rf("pbp_game_flow", [("eq", "season", season)], ["game_date", "game_id"])
+
+        FL21 = load_pbp_flow_season(S["season"]) if table_status("pbp_game_flow") == "ok" else pd.DataFrame()
+        Q21, G21 = ss.third_quarter_turns(FL21)
+        slot21 = section("21　三節打完：落後還贏得回來嗎",
+                         "第四節開打前落後的球隊，最後有幾場追回來？領先的球隊，又有幾場被逆轉？"
+                         "紫色＝比全聯盟平均好、灰色＝比平均差，灰色虛線＝全聯盟平均；長條旁寫「幾場裡有幾場」。"
+                         "這種比賽不到 3 場的球隊不畫。冠軍指數前 10 隊。", anchor="train21")
+        if Q21.empty:
+            st.info("本季還沒有逐回合紀錄（pbp_game_flow）。在電腦上打 python load_pbp.py --all 補齊後就會出現。")
+        else:
+            mode21 = seg("看哪一種", ["落後時逆轉", "領先時守住"], key="train_q21")
+            if mode21 == "落後時逆轉":
+                col21, n21, k21, unit21 = "comeback_pct", "n_behind", "cw", "追回"
+                lg21 = G21[G21["behind"]]["win"].mean()
+            else:
+                col21, n21, k21, unit21 = "hold_pct", "n_ahead", None, "守住"
+                lg21 = G21[G21["ahead"]]["win"].mean()
+            R21 = T[["abbreviation"]].head(10).merge(Q21, on="abbreviation", how="inner")
+            R21 = R21[R21[n21] >= 3]
+            if R21.empty:
+                st.caption("列車前 10 隊這種比賽都還不到 3 場。")
+            else:
+                kept = R21["cw"] if k21 else R21["n_ahead"] - R21["blown"]
+                fig = hbar([zh(a) for a in R21["abbreviation"]], R21[col21] * 100,
+                           [ACCENT if v >= lg21 else SEASON_GREY for v in R21[col21]],
+                           [f"{v:.0%}｜{int(n)} 場{unit21} {int(k)} 場" for v, n, k in zip(R21[col21], R21[n21], kept)],
+                           34 * len(R21) + 50)
+                if pd.notna(lg21):
+                    fig.add_vline(x=lg21 * 100, line=dict(color=CHAMP_LINE, dash="dash", width=1.5), layer="below",
+                                  annotation_text=f"全聯盟 {lg21:.0%}", annotation_position="top")
+                fig.update_layout(margin=dict(t=36))
+                st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+            try:
+                c_ids = tuple(sorted(pd.to_numeric(champs["team_id"], errors="coerce").dropna().astype(int).unique()))
+                CS21 = ss.champ_series_behind(load_team_games_all(c_ids), champs)
+            except Exception:
+                CS21 = pd.DataFrame()
+            reg21 = S["tg"][S["tg"]["season_type"] == "Regular Season"]["game_id"].nunique()
+            lines, chk = sto.comeback_lines(Q21, G21, CS21, zh, list(T["abbreviation"].head(10)), reg21)
+            insight(lines, where=slot21, check=chk)
+            to_story("季後賽輪次", "train_to_round21")
+            with st.expander("全部球隊：三節落後、三節領先的戰績"):
+                A21 = Q21.sort_values(["comeback_pct", "cw"], ascending=False)
+                nice_table(pd.DataFrame({
+                    "球隊": [zh(a) for a in A21["abbreviation"]], "_key": A21["abbreviation"],
+                    "有紀錄的場數": A21["n"].astype(int),
+                    "三節落後 → 追回": [f"{int(c)}/{int(n)}" for c, n in zip(A21["cw"], A21["n_behind"])],
+                    "逆轉率": [f"{v:.0%}" if pd.notna(v) else "-" for v in A21["comeback_pct"]],
+                    "三節領先 → 被逆轉": [f"{int(b)}/{int(n)}" for b, n in zip(A21["blown"], A21["n_ahead"])],
+                    "守住率": [f"{v:.0%}" if pd.notna(v) else "-" for v in A21["hold_pct"]],
+                    "最大逆轉（分）": [f"{int(v)}" if pd.notna(v) else "-" for v in A21["big_cb"]]}),
+                    num_cols=("有紀錄的場數", "逆轉率", "守住率", "最大逆轉（分）"), dot_col="球隊", colors=TEAM_COLORS)
+                st.caption("三節打完＝第四節開打前的比分（前三節得分加總）；三節打完平手的比賽兩邊都不算。"
+                           "只算有逐回合紀錄、而且比分和官方一致的例行賽。")
+
 # ---------- 焦點人物：本季誰最值得看？（2026-11-23 改版新頁）----------
 if PAGE == "焦點人物":
     S = season_data()
