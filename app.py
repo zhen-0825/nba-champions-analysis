@@ -1248,6 +1248,12 @@ def cur_clutch(season):
     return _rf("pbp_events", [("eq", "season", season), ("eq", "is_clutch", True)], ["game_id", "action_number"])
 
 
+@st.cache_data(ttl=900, show_spinner="讀取本季每場走勢中…")
+def cur_flow(season):
+    """pbp_game_flow：本季每一場的走勢摘要（一場一列，含是不是關鍵時刻比賽）；表不存在時回傳空表格"""
+    return _rf("pbp_game_flow", [("eq", "season", season)], ["game_id"])
+
+
 @st.cache_data(ttl=900, show_spinner="讀取未來賽程中…")
 def cur_schedule(season):
     """recap_schedule：未來 7 天的賽程（load_recap.py 每天寫入）；表不存在時回傳空表格"""
@@ -2144,6 +2150,172 @@ if PAGE == "奪冠列車":
                     dot_col="球隊", colors=TEAM_COLORS)
                 st.caption("主場優勢＝主場勝率 − 客場勝率（百分點）；+20 代表在主場比在客場多贏兩成。只算已打完的例行賽。")
 
+        # ===== 9. 關鍵時刻：最後 5 分鐘還難分難解，誰撐得住（本季故事 2026-12-02）=====
+        C9, n_flow = ss.clutch_teams(cur_flow(S["season"]), cur_clutch(S["season"]))
+        slot9 = section("9　關鍵時刻：最後 5 分鐘還難分難解，誰撐得住",
+                        "關鍵時刻比賽＝第四節（或延長賽）最後 5 分鐘、分差還在 5 分以內的比賽。灰點＝整季勝率、"
+                        "紫點＝關鍵時刻比賽的勝率；名字旁寫這種比賽的勝敗，和這幾場最後 5 分鐘一共淨得幾分"
+                        "（自己得分 − 對手得分）。空心點＝不到 4 場，只能當參考。冠軍指數前 10 隊。", anchor="train9")
+        if C9.empty:
+            st.info("讀不到逐回合紀錄（pbp_game_flow）。請確認 Supabase 已執行 schema_pbp.sql，"
+                    "而且每天 15:30 的 daily_update.py 有跑完 load_pbp.py。")
+        else:
+            has_ev = (C9["c_for"].sum() + C9["c_against"].sum()) > 0     # 有讀到關鍵時刻的得分事件，才寫淨得分
+            C10 = T[["abbreviation", "win_pct", "rk_net_rating"]].head(10).merge(C9, on="abbreviation", how="inner")
+            if C10.empty:
+                st.caption("列車前 10 隊本季還沒有打到關鍵時刻的比賽。")
+            else:
+                st.plotly_chart(dumbbell([f"{zh(a)}（{int(w)}-{int(l)}" + (f"｜淨 {int(n):+d}）" if has_ev else "）") for a, w, l, n in
+                                          zip(C10["abbreviation"], C10["c_w"], C10["c_l"], C10["c_net"])],
+                                         C10["win_pct"] * 100, C10["c_pct"] * 100, "整季勝率", "關鍵時刻比賽勝率",
+                                         44 * len(C10) + 60, "%", hollow=C10["c_g"] < 4),
+                                width="stretch", config={"displayModeBar": False})
+            enough = C9[C9["c_g"] >= 4]
+            lines = []
+            if len(enough):
+                b9 = enough.sort_values(["c_pct", "c_net"], ascending=False).iloc[0]
+                lines.append(f"關鍵時刻最會贏的是{zh(b9['abbreviation'])}：這種比賽 {int(b9['c_w'])}-{int(b9['c_l'])}"
+                             f"（勝率 {b9['c_pct']:.0%}）" + (f"，最後 5 分鐘一共淨得 {int(b9['c_net']):+d} 分" if has_ev else ""))
+            n_clutch = int(C9["c_g"].sum() // 2)
+            if n_flow:
+                lines.append(f"本季有逐回合紀錄的 {n_flow} 場例行賽裡，有 {n_clutch} 場打到關鍵時刻"
+                             f"（約 {n_clutch / n_flow:.0%}）。")
+            c_med = CP["rk_net_rating"].median() if "rk_net_rating" in CP else float("nan")
+            if len(C10) and pd.notna(c_med):
+                lucky = C10[(C10["c_g"] >= 4) & (C10["c_pct"] >= 0.6) & (C10["rk_net_rating"] > max(c_med, 5))]
+                if len(lucky):
+                    lines.append("關鍵時刻勝率六成以上、但整季淨效率排在第 "
+                                 + "、".join(f"{int(r)}" for r in lucky["rk_net_rating"]) + " 名的："
+                                 + "、".join(zh(a) for a in lucky["abbreviation"])
+                                 + "——戰績有一部分是靠最後 5 分鐘撐起來的。")
+                else:
+                    lines.append("列車前 10 隊裡，沒有「關鍵時刻勝率六成以上、但淨效率排在前 5 名以外」的球隊：前段球隊的戰績大多不是靠險勝。")
+            chk9 = ("冠軍故事「冠軍密碼」：歷屆冠軍最一致的特徵是整季淨效率排在聯盟前段"
+                    + (f"（{len(CP)} 位冠軍的中位數是第 {c_med:.0f} 名）" if pd.notna(c_med) else "")
+                    + "——冠軍是平常就贏很多分，不是靠最後 5 分鐘。歷史資料沒有逐回合紀錄，所以沒辦法直接比冠軍的關鍵時刻戰績；"
+                    "關鍵時刻比賽一隊一季只有十幾場，勝率起伏很大，只能當參考。")
+            insight(lines or ["本季打到關鍵時刻的比賽還很少"], where=slot9, check=chk9)
+            to_story("冠軍密碼", "train_to_code9")
+            n_total = int(S["tg"].loc[S["tg"]["season_type"] == "Regular Season", "game_id"].nunique()) \
+                if "season_type" in S["tg"] else int(S["n_games"])
+            if n_total and n_flow < 0.9 * n_total:
+                st.caption(f"目前只有 {n_flow} / {n_total} 場例行賽有逐回合紀錄。在你的電腦執行 "
+                           "python load_pbp.py --all 補齊後，這一節才是整季的數字。")
+            with st.expander("全部球隊：關鍵時刻戰績"):
+                A9 = C9.merge(T[["abbreviation", "win_pct", "rk_net_rating"]], on="abbreviation", how="left")
+                nice_table(pd.DataFrame({
+                    "球隊": [zh(a) for a in A9["abbreviation"]], "_key": A9["abbreviation"],
+                    "關鍵時刻第幾": A9["rk_clutch"].astype(int),
+                    "關鍵時刻比賽": [f"{int(w)}-{int(l)}" for w, l in zip(A9["c_w"], A9["c_l"])],
+                    "關鍵時刻勝率": [f"{v:.0%}" for v in A9["c_pct"]],
+                    "最後 5 分鐘淨得分": [f"{int(v):+d}" for v in A9["c_net"]],
+                    "整季勝率": [f"{v:.0%}" if pd.notna(v) else "-" for v in A9["win_pct"]],
+                    "淨效率第幾": [f"{int(v)}" if pd.notna(v) else "-" for v in A9["rk_net_rating"]]}),
+                    num_cols=("關鍵時刻第幾", "關鍵時刻勝率", "最後 5 分鐘淨得分", "整季勝率", "淨效率第幾"),
+                    signed_cols=("最後 5 分鐘淨得分",), dot_col="球隊", colors=TEAM_COLORS)
+                st.caption("只算已打完、逐回合比分和官方一致的例行賽。最後 5 分鐘淨得分＝在關鍵時刻那幾分鐘裡，"
+                           "自己得分 − 對手得分（整季加總）。")
+
+        # ===== 10. 開季步調：誰跟得上冠軍的前 20 場（本季故事 2026-12-04）=====
+        F10, n10 = ss.first_n_record(S["tg"], 20)
+        slot10 = section("10　開季步調：誰跟得上冠軍的前 20 場",
+                         "每隊本季例行賽最前面幾場贏了幾場（30 隊都打滿的場數，最多 20 場），和歷屆冠軍奪冠那季的同一段比。"
+                         "紫色＝追上歷屆冠軍的中位數（灰色虛線），灰色＝還沒追上；長條旁寫前幾場的勝敗和目前整季戰績。"
+                         "冠軍指數前 10 隊。", anchor="train10")
+        if F10.empty or n10 < 5:
+            st.info("本季每隊打的場數還太少（不到 5 場），開季步調之後才看得出來。")
+        else:
+            try:   # 歷屆冠軍：只讀冠軍那幾隊的逐場比賽（和第 8 節共用快取）
+                c_ids = tuple(sorted(pd.to_numeric(champs["team_id"], errors="coerce").dropna().astype(int).unique()))
+                CF10 = ss.champ_first_n(load_team_games_all(c_ids), champs, n10)
+            except Exception:
+                CF10 = pd.DataFrame()
+            med10 = float(CF10["w_n"].median()) if len(CF10) else None
+            order10 = list(T["abbreviation"])
+            D10 = F10.set_index("abbreviation").reindex(order10[:10]).dropna(subset=["w_n"]).reset_index()
+            fig = hbar([zh(a) for a in D10["abbreviation"]], D10["w_n"],
+                       [ACCENT if (med10 is not None and v >= med10) else SEASON_GREY for v in D10["w_n"]],
+                       [f"{int(w)}-{n10 - int(w)}｜目前 {int(wa)}-{int(ga - wa)}"
+                        for w, wa, ga in zip(D10["w_n"], D10["w_all"], D10["g_all"])],
+                       34 * len(D10) + 50, xtitle=f"前 {n10} 場贏幾場")
+            fig.update_xaxes(range=[0, n10 * 1.45])   # 右邊留空間給長條旁的字，冠軍中位數的虛線也一定畫得到
+            if med10 is not None:
+                fig.add_vline(x=med10, line=dict(color=CHAMP_LINE, dash="dash", width=1.5), layer="below",
+                              annotation_text=f"歷屆冠軍中位數 {med10:g} 勝", annotation_position="top")
+            fig.update_layout(margin=dict(t=36))
+            st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+            lines, chk = sto.pace_lines(F10, n10, CF10, order10, zh)
+            insight(lines, where=slot10, check=chk)
+            to_story("月份趨勢", "train_to_month10")
+            if len(CF10):
+                with st.expander(f"歷屆 {len(CF10)} 位冠軍的前 {n10} 場"):
+                    nice_table(pd.DataFrame({
+                        "球季": CF10["season"], "冠軍": [zh(a) for a in CF10["abbreviation"]], "_key": CF10["abbreviation"],
+                        f"前 {n10} 場": [f"{int(w)}-{n10 - int(w)}" for w in CF10["w_n"]],
+                        f"前 {n10} 場勝率": [f"{v:.0%}" for v in CF10["pct_n"]],
+                        "整季勝率": [f"{v:.0%}" for v in CF10["pct_all"]]}),
+                        num_cols=(f"前 {n10} 場勝率", "整季勝率"), dot_col="冠軍", colors=TEAM_COLORS)
+                    st.caption("只算例行賽，依比賽日期排。2011-12（66 場）和 2019-20、2020-21 縮短的球季也一樣只看最前面這幾場。")
+            with st.expander(f"全部 30 隊的前 {n10} 場"):
+                A10 = F10.sort_values(["w_n", "w_all"], ascending=False)
+                nice_table(pd.DataFrame({
+                    "球隊": [zh(a) for a in A10["abbreviation"]], "_key": A10["abbreviation"],
+                    f"前 {n10} 場第幾": A10["rk_n"].astype(int),
+                    f"前 {n10} 場": [f"{int(w)}-{n10 - int(w)}" for w in A10["w_n"]],
+                    "目前戰績": [f"{int(w)}-{int(g - w)}" for w, g in zip(A10["w_all"], A10["g_all"])],
+                    "目前勝率": [f"{v:.0%}" for v in A10["pct_all"]]}),
+                    num_cols=(f"前 {n10} 場第幾", "目前勝率"), dot_col="球隊", colors=TEAM_COLORS)
+                st.caption("前幾場＝每隊本季例行賽依日期排的最前面幾場；場數取 30 隊都打滿的那個數字（最多 20 場）。")
+
+        # ===== 11. 打強隊：對勝率五成以上的球隊贏得了嗎（本季故事 2026-12-05）=====
+        VS11 = ss.vs_strong(S["tg"])
+        slot11 = section("11　打強隊：對勝率五成以上的球隊贏得了嗎",
+                         "戰績可以靠打弱隊堆出來，打得贏強隊才是冠軍的樣子。灰點＝對弱隊（勝率五成以下）的勝率、"
+                         "紫點＝對強隊（勝率五成以上）的勝率；名字旁寫兩種對手各幾勝幾敗。空心點＝對強隊還不到 5 場。"
+                         "冠軍指數前 10 隊。", anchor="train11")
+        if VS11.empty:
+            st.info("本季的比賽還不夠多，算不出對強隊的戰績；每天 15:30 更新後就會出現。")
+        else:
+            V10 = T[["abbreviation"]].head(10).merge(VS11, on="abbreviation", how="inner")
+            st.plotly_chart(dumbbell([f"{zh(a)}（強 {int(sw)}-{int(sg - sw)}｜弱 {int(kw)}-{int(kg - kw)}）"
+                                      for a, sw, sg, kw, kg in
+                                      zip(V10["abbreviation"], V10["s_w"], V10["s_g"], V10["k_w"], V10["k_g"])],
+                                     V10["k_pct"] * 100, V10["s_pct"] * 100, "對弱隊勝率", "對強隊勝率",
+                                     44 * len(V10) + 60, "%", hollow=V10["s_g"] < 5),
+                            width="stretch", config={"displayModeBar": False})
+            # 歷屆冠軍：只讀冠軍那幾隊的逐場比賽（和第 8 節共用快取，不會再讀一次）
+            try:
+                c_ids = tuple(sorted(pd.to_numeric(champs["team_id"], errors="coerce").dropna().astype(int).unique()))
+                CV11 = ss.champ_vs_strong(load_team_games_all(c_ids), champs, league)
+            except Exception:
+                CV11 = pd.DataFrame()
+            lines, chk = sto.strong_lines(VS11, CV11, list(T["abbreviation"]), zh)
+            insight(lines, where=slot11, check=chk)
+            to_story("籤運與傷兵", "train_to_luck11")
+            with st.expander("全部 30 隊：對強隊、對弱隊的戰績"):
+                A11 = VS11.sort_values(["s_pct", "s_g"], ascending=False)
+                nice_table(pd.DataFrame({
+                    "球隊": [zh(a) for a in A11["abbreviation"]], "_key": A11["abbreviation"],
+                    "對強隊第幾": A11["rk_s"].fillna(0).astype(int),
+                    "對強隊": [f"{int(w)}-{int(g - w)}" for w, g in zip(A11["s_w"], A11["s_g"])],
+                    "對弱隊": [f"{int(w)}-{int(g - w)}" for w, g in zip(A11["k_w"], A11["k_g"])],
+                    "對強隊勝率": [f"{v:.0%}" if pd.notna(v) else "-" for v in A11["s_pct"]],
+                    "對弱隊勝率": [f"{v:.0%}" if pd.notna(v) else "-" for v in A11["k_pct"]],
+                    "整季勝率": [f"{v:.0%}" for v in A11["pct"]]}),
+                    num_cols=("對強隊第幾", "對強隊勝率", "對弱隊勝率", "整季勝率"), dot_col="球隊", colors=TEAM_COLORS)
+                st.caption("強隊＝到今天為止本季勝率五成以上的球隊（每天會變）；只算已打完的例行賽。"
+                           "「對強隊第幾」是 30 隊裡對強隊勝率排第幾，0＝還沒打過強隊。")
+            if len(CV11):
+                with st.expander(f"歷屆 {len(CV11)} 位冠軍：奪冠那季對強隊的戰績"):
+                    C11 = CV11.sort_values("s_pct")
+                    nice_table(pd.DataFrame({
+                        "球季": C11["season"], "冠軍": [zh(a) for a in C11["abbreviation"]], "_key": C11["abbreviation"],
+                        "對強隊": [f"{int(w)}-{int(g - w)}" for w, g in zip(C11["s_w"], C11["s_g"])],
+                        "對強隊勝率": [f"{v:.0%}" if pd.notna(v) else "-" for v in C11["s_pct"]],
+                        "整季勝率": [f"{v:.0%}" for v in C11["pct"]]}),
+                        num_cols=("對強隊勝率", "整季勝率"), dot_col="冠軍", colors=TEAM_COLORS)
+                    st.caption("強隊＝那一季整季勝率五成以上；依對強隊勝率由低到高排，最上面是對強隊最掙扎、最後還是奪冠的冠軍。")
+
         # ===== 12. 淨勝分換算：戰績和得分差對得上嗎（本季故事 2026-12-06）=====
         P12 = ss.pythag(S["tg"])
         slot12 = section("12　淨勝分換算：戰績和得分差對得上嗎",
@@ -2658,7 +2830,7 @@ if PAGE == "焦點人物":
                         f'聯盟最多</div></div></div>', unsafe_allow_html=True)
 
         # ===== 本季故事：一次只看一則（1127-1），下面固定是球員雷達圖 =====
-        STORIES = ["球員專題", "爆發中", "不可或缺", "關鍵先生", "穩定得分手", "第二主角", "第三主角", "主力負荷", "高效得分手", "球隊關鍵人物"]
+        STORIES = ["球員專題", "爆發中", "不可或缺", "關鍵先生", "最後一擊", "穩定得分手", "第二主角", "第三主角", "主力負荷", "高效得分手", "球隊關鍵人物"]
         story = seg("看哪一則故事", STORIES, "ppl_story")
 
         # ----- 球員專題（2026-11-29）：一位球員寫成一篇分析，預設「爆發中」第一名 -----
@@ -2846,6 +3018,39 @@ if PAGE == "焦點人物":
                         num_cols=("列車第幾", "前三號合計"), dot_col="球隊", colors=TEAM_COLORS)
                     st.caption("括號＝佔全隊得分幾 %。前三號依「替這隊得的總分」排（和冠軍故事「陣容深度」同一個定義），"
                                "所以缺陣很多場的球星可能排在後面；季中被交易的球員只算他替這一隊得的分。")
+
+        # ----- 最後一擊（本季故事 2026-12-03）：最後一次超前、之後再也沒被追平的那一球 -----
+        if story == "最後一擊":
+            GA, GB, GS = ss.go_ahead_shots(cur_clutch(S["season"]), S["tg"], S["pg"])
+            if GB.empty:
+                st.caption("還沒有「最後 5 分鐘才決定誰超前到底」的比賽紀錄（pbp_events）；"
+                           "如果一直沒有，在電腦上跑一次 python load_pbp.py --all。")
+            else:
+                CS = ss.champ_scorer_spread(player_raw, champs)
+                c_top = float(CS["top_share"].median()) if len(CS) else None
+                G = GB.head(10)
+                slot = section("最後一擊：誰投進最後一次超前的球",
+                               "關鍵時刻（最後 5 分鐘、分差 5 分以內）的比賽裡，讓球隊從平手或落後變成領先、"
+                               "而且之後再也沒被追平的那一球。紫色＝各隊頭號得分手，灰色＝隊友。", anchor="ppl8")
+                fig = hbar([f"{n}（{zh(a)}）" for n, a in zip(G["player_name"], G["team_abbr"])], G["n"],
+                           [ACCENT if t_ else SEASON_GREY for t_ in G["is_top"]],
+                           [f"{int(v)} 球（三分 {int(k)}、罰球 {int(f)}）" for v, k, f in zip(G["n"], G["n3"], G["nft"])],
+                           30 * len(G) + 50)
+                st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+                lines, chk = sto.go_ahead_lines(GB, GS, c_top, zh)
+                insight(lines, where=slot, check=chk)
+                to_story("輸球時的球星", "ppl_to_goahead")
+                with st.expander(f"本季全部 {len(GA)} 球最後一擊"):
+                    A = GA.sort_values("game_date", ascending=False)
+                    nice_table(pd.DataFrame({
+                        "日期": [str(d)[:10] for d in A["game_date"]], "球員": A["player_name"],
+                        "球隊": [zh(a) for a in A["team_abbr"]], "_key": A["team_abbr"],
+                        "時間": [f"{sto._period(p)} 剩 {int(c) // 60}:{int(c) % 60:02d}" for p, c in zip(A["period"], A["clock_sec"])],
+                        "球種": A["kind"],
+                        "投進前": ["平手" if b == 0 else f"落後 {int(-b)}" for b in A["lead_before"]]}),
+                        dot_col="球隊", colors=TEAM_COLORS)
+                    st.caption("只看例行賽；比賽在最後 5 分鐘以前就超前到底的，不算在這裡。"
+                               "逐回合紀錄只有 load_pbp.py 抓過的比賽。")
 
         # ----- 主力負荷（本季故事 2026-12-08）：頭號得分手每場打幾分鐘 -----
         if story == "主力負荷":
@@ -11386,11 +11591,13 @@ SOURCES["二號與三號得分手"] = (
 
 RELATED["奪冠列車"] = [("冠軍密碼", "冠軍的標準從哪裡來：淨效率最關鍵"), ("防守端", "冠軍的防守強在哪裡"), ("焦點人物", "本季值得看的球員")]
 SOURCES["奪冠列車"] = (
-    "recap_team_games（本季每場 × 每隊，每天 15:30 更新）、league_team_seasons＋champions（歷屆冠軍的標準）",
+    "recap_team_games（本季每場 × 每隊，每天 15:30 更新）、league_team_seasons＋champions（歷屆冠軍的標準）、"
+    "pbp_game_flow＋pbp_events（第 9 節關鍵時刻）",
     "本季例行賽；歷屆冠軍＝資料庫裡所有冠軍的例行賽",
     "回合數＝投籃出手 − 進攻籃板 ＋ 失誤 ＋ 0.44 × 罰球出手；進攻效率＝得分 ÷ 回合 × 100；防守效率＝對手得分 ÷ 對手回合 × 100；"
     "籃板＝進攻籃板率與防守籃板率的平均；助攻比例＝助攻 ÷ 投籃命中；失誤率＝失誤 ÷ 回合。六項各換成百分等級（0～100，"
     "贏過聯盟幾 % 的球隊），冠軍指數＝100 − 六項「落後歷屆冠軍平均的分數」的平均（不落後就是 0）；最像的冠軍＝六項百分等級的距離最近。"
+    "關鍵時刻比賽＝第四節或延長賽最後 5 分鐘、分差 5 分以內（pbp_game_flow 的 clutch_game）；最後 5 分鐘淨得分＝關鍵時刻得分事件裡自己得分 − 對手得分。"
     "連勝（第 17 節）＝依比賽日期排好後連續贏球的最長場數；歷屆冠軍用 team_games＋games 奪冠季例行賽的前 n 場"
     "（n＝本季 30 隊都打到的場數）。")
 RELATED["焦點人物"] = [("頭號得分手缺陣", "歷屆冠軍少了頭號得分手時勝率掉多少"), ("得分穩定度", "冠軍球星比較不會爆冷嗎"),

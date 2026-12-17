@@ -682,6 +682,195 @@ def champ_home_road(tgh, champs):
     return out.sort_values("season").reset_index(drop=True)
 
 
+def clutch_teams(flow, ev=None):
+    """關鍵時刻（12/02）：每隊本季「關鍵時刻比賽」（最後 5 分鐘分差還在 5 分以內）的勝敗，和關鍵時刻裡自己得幾分、對手得幾分。
+    flow＝pbp_game_flow（一場一列）、ev＝pbp_events 裡 is_clutch 的得分。只看例行賽、比分對得上官方的比賽。
+    回傳 (每隊一列, 有逐回合紀錄的例行賽場數)。"""
+    if flow is None or flow.empty or "clutch_game" not in flow:
+        return pd.DataFrame(), 0
+    f = flow[flow["season_type"] == "Regular Season"].copy() if "season_type" in flow else flow.copy()
+    if "score_check" in f:                       # 逐回合加總和官方比分不一樣的比賽不算（勝負可能算錯）
+        f = f[f["score_check"].isna() | _home_flag(f["score_check"])]
+    f = _num(f, ["home_pts", "away_pts"])
+    f = f[(f["home_pts"] + f["away_pts"]) > 0]               # 比分是空的（還沒算好）不算
+    f = f.drop_duplicates("game_id")
+    n_games = len(f)
+    f = f[_home_flag(f["clutch_game"])]
+    if f.empty:
+        return pd.DataFrame(), n_games
+    # 一場拆成兩列：主隊、客隊各一列
+    rows = pd.concat([
+        pd.DataFrame({"game_id": f["game_id"], "abbreviation": f["home_abbr"], "win": (f["home_pts"] > f["away_pts"]).astype(int)}),
+        pd.DataFrame({"game_id": f["game_id"], "abbreviation": f["away_abbr"], "win": (f["away_pts"] > f["home_pts"]).astype(int)}),
+    ], ignore_index=True)
+    # 關鍵時刻裡每隊得幾分；同一場兩隊的分數加起來，減掉自己的就是對手的
+    rows["pts_for"] = 0.0
+    if ev is not None and not ev.empty and {"game_id", "team_abbr", "points"} <= set(ev.columns):
+        e = ev[ev["game_id"].isin(set(f["game_id"]))].copy()
+        if "is_clutch" in e:
+            e = e[_home_flag(e["is_clutch"])]
+        e["points"] = pd.to_numeric(e["points"], errors="coerce").fillna(0)
+        got = e.groupby(["game_id", "team_abbr"])["points"].sum()
+        rows["pts_for"] = [float(got.get((g, a), 0)) for g, a in zip(rows["game_id"], rows["abbreviation"])]
+    game_total = rows.groupby("game_id")["pts_for"].transform("sum")
+    rows["pts_against"] = game_total - rows["pts_for"]
+    out = rows.groupby("abbreviation", as_index=False).agg(
+        c_g=("game_id", "nunique"), c_w=("win", "sum"), c_for=("pts_for", "sum"), c_against=("pts_against", "sum"))
+    out["c_l"] = out["c_g"] - out["c_w"]
+    out["c_pct"] = out["c_w"] / out["c_g"]
+    out["c_net"] = out["c_for"] - out["c_against"]          # 關鍵時刻淨得分（整季加總）
+    out["c_net_pg"] = out["c_net"] / out["c_g"]               # 平均每一場關鍵時刻比賽淨得幾分
+    out["rk_clutch"] = out["c_pct"].rank(ascending=False, method="min")
+    return out.sort_values(["c_pct", "c_net"], ascending=False).reset_index(drop=True), n_games
+
+def go_ahead_shots(ev, tg, pg=None):
+    """最後一擊（12/03）：關鍵時刻比賽裡，最後一次讓球隊「超前、之後再也沒被追平」的那一球是誰投進的。
+    ev＝pbp_events 的關鍵時刻得分（is_clutch）、tg＝recap_team_games、pg＝recap_player_games（用來找各隊頭號得分手）。
+    回傳 (每一球一列, 每位球員一列, 摘要字典)；資料不夠時回傳空表格。"""
+    empty = (pd.DataFrame(), pd.DataFrame(), {})
+    if ev is None or ev.empty or tg is None or tg.empty:
+        return empty
+    e = _num(ev, ["points", "score_home", "score_away", "elapsed_sec", "action_number", "period", "clock_sec"])
+    if "season_type" in e:
+        e = e[e["season_type"] == "Regular Season"]
+    t = tg[tg["season_type"] == "Regular Season"] if "season_type" in tg else tg
+    home = dict(zip(t.loc[_home_flag(t["is_home"]), "game_id"], t.loc[_home_flag(t["is_home"]), "abbreviation"]))
+    winner = dict(zip(t.loc[t["wl"] == "W", "game_id"], t.loc[t["wl"] == "W", "abbreviation"]))
+    e = e[e["game_id"].isin(home) & e["game_id"].isin(winner)].copy()
+    if e.empty:
+        return empty
+    sign = (e["team_abbr"] == e["game_id"].map(home)).map({True: 1, False: -1})
+    e["lead_after"] = sign * (e["score_home"] - e["score_away"])        # 進球後，投進的這一隊領先幾分
+    e["lead_before"] = e["lead_after"] - e["points"]                    # 進球前：0＝平手、負數＝落後
+    e = e.sort_values(["game_id", "elapsed_sec", "action_number"])
+    take = e[(e["lead_before"] <= 0) & (e["lead_after"] > 0)]          # 這一球讓球隊從「沒領先」變成「領先」
+    last = take.groupby("game_id").tail(1)                              # 每場最後一次超前
+    shots = last[last["team_abbr"] == last["game_id"].map(winner)].copy()   # 而且是贏球的那一隊＝之後再也沒被追平
+    n_games = int(e["game_id"].nunique())
+    if shots.empty:
+        return pd.DataFrame(), pd.DataFrame(), {"games": n_games, "shots": 0}
+    # 各隊頭號得分手：本季替這隊得分最多的人（和「第三主角」同一個定義）
+    top_ids = set()
+    if pg is not None and not pg.empty:
+        d = _num(pg, ["pts", "min"])
+        d = d[(d["season_type"] == "Regular Season") & (d["min"] > 0)] if "season_type" in d else d[d["min"] > 0]
+        tot = d.groupby(["abbreviation", "player_id"])["pts"].sum().reset_index()
+        top_ids = set(tot.sort_values("pts").groupby("abbreviation").tail(1)["player_id"])
+    shots["is_top"] = shots["player_id"].isin(top_ids)
+    shots["kind"] = shots["points"].map({1: "罰球", 2: "兩分", 3: "三分"}).fillna("兩分")
+    by = shots.groupby(["player_id", "player_name", "team_abbr"], as_index=False).agg(
+        n=("game_id", "nunique"), n3=("points", lambda s: int((s == 3).sum())),
+        nft=("points", lambda s: int((s == 1).sum())), is_top=("is_top", "max"))
+    by = by.sort_values(["n", "n3"], ascending=False).reset_index(drop=True)
+    summ = {"games": n_games, "shots": len(shots), "top_share": float(shots["is_top"].mean()) if top_ids else None,
+            "three_share": float((shots["points"] == 3).mean()), "ft_share": float((shots["points"] == 1).mean())}
+    return shots.reset_index(drop=True), by, summ
+
+# ===== 12/04 新增：開季步調（複製下面全部，貼在你的 season_stats.py 最後面）=====
+
+
+def first_n_record(tg, n=20):
+    """開季步調（12/04）：每隊本季例行賽「前 n 場」贏幾場，和目前整季戰績並列。
+    n 會自動縮成「30 隊都打滿」的場數，大家才站在同一條起跑線上比。回傳 (每隊一列, 實際用的 n)"""
+    if tg is None or tg.empty:
+        return pd.DataFrame(), 0
+    d = tg[tg["season_type"] == "Regular Season"] if "season_type" in tg else tg
+    d = d.dropna(subset=["wl"]).sort_values(["abbreviation", "game_date", "game_id"]).copy()
+    if d.empty:
+        return pd.DataFrame(), 0
+    d["win"] = (d["wl"] == "W").astype(int)
+    n = int(min(n, d.groupby("abbreviation").size().min()))       # 打最少場的那一隊打了幾場
+    if n <= 0:
+        return pd.DataFrame(), 0
+    d["k"] = d.groupby("abbreviation").cumcount() + 1               # 這是這隊本季第幾場
+    first = d[d["k"] <= n].groupby("abbreviation")["win"].sum().rename("w_n")
+    out = d.groupby("abbreviation")["win"].agg(w_all="sum", g_all="size").join(first).reset_index()
+    out["pct_n"] = out["w_n"] / n
+    out["pct_all"] = out["w_all"] / out["g_all"]
+    out["rk_n"] = out["w_n"].rank(ascending=False, method="min")    # 前 n 場勝場 30 隊第幾（同場數同名次）
+    return out, n
+
+
+def champ_first_n(tgh, champs, n=20):
+    """歷屆冠軍奪冠那一季例行賽「前 n 場」贏幾場、整季勝率幾成（12/04）。
+    tgh＝team_games 加上 games 的日期與球季（load_team_games_all 讀出來的表）；一位冠軍一列"""
+    if tgh is None or tgh.empty or champs is None or champs.empty or n <= 0:
+        return pd.DataFrame()
+    d = tgh[tgh["season_type"] == "Regular Season"].dropna(subset=["wl"]).copy()
+    d["team_id"] = pd.to_numeric(d["team_id"], errors="coerce")
+    c = champs[["season", "team_id", "abbreviation"]].copy()
+    c["team_id"] = pd.to_numeric(c["team_id"], errors="coerce")
+    d = d.merge(c, on=["season", "team_id"])                       # 只留冠軍奪冠的那一季
+    if d.empty:
+        return pd.DataFrame()
+    d = d.sort_values(["season", "game_date", "game_id"])
+    d["win"] = (d["wl"] == "W").astype(int)
+    d["k"] = d.groupby("season").cumcount() + 1
+    keys = ["season", "abbreviation"]
+    first = d[d["k"] <= n].groupby(keys)["win"].agg(w_n="sum", g_n="size")
+    out = d.groupby(keys)["win"].agg(w_all="sum", g_all="size").join(first).reset_index()
+    out = out[out["g_n"] == n].copy()                              # 資料不完整的球季不算
+    out["pct_n"] = out["w_n"] / n
+    out["pct_all"] = out["w_all"] / out["g_all"]
+    return out.sort_values("season").reset_index(drop=True)
+
+# ===== 12/05 新增：打強隊（複製下面全部，貼在你的 season_stats.py 最後面）=====
+OLD_ABBR = {"NJN": "BKN", "SEA": "OKC", "NOH": "NOP", "NOK": "NOP", "CHH": "CHA", "VAN": "MEM"}
+
+
+def vs_strong(tg, cut=0.5):
+    """打強隊（12/05）：每隊本季例行賽對「勝率五成以上的球隊」、對「五成以下的球隊」各幾勝幾敗。
+    對手強弱用對手到今天為止的本季勝率；同一個 game_id 的另一隊＝對手。只看已打完的比賽。"""
+    if tg is None or tg.empty:
+        return pd.DataFrame()
+    d = tg[tg["season_type"] == "Regular Season"] if "season_type" in tg else tg
+    d = d.dropna(subset=["wl"])[["game_id", "abbreviation", "wl"]].copy()
+    if d.empty:
+        return pd.DataFrame()
+    d["win"] = (d["wl"] == "W").astype(int)
+    pct = d.groupby("abbreviation")["win"].mean()                      # 每隊目前的勝率
+    m = d.merge(d[["game_id", "abbreviation"]].rename(columns={"abbreviation": "opp"}), on="game_id")
+    m = m[m["abbreviation"] != m["opp"]].copy()
+    m["strong"] = m["opp"].map(pct) >= cut                             # 對手勝率五成以上＝強隊
+    g = m.groupby(["abbreviation", "strong"])["win"].agg(["sum", "size"]).unstack("strong")
+    out = pd.DataFrame({"s_w": g.get(("sum", True)), "s_g": g.get(("size", True)),
+                        "k_w": g.get(("sum", False)), "k_g": g.get(("size", False))}).fillna(0).reset_index()
+    out["s_pct"] = out["s_w"] / out["s_g"].where(out["s_g"] > 0)          # 對強隊勝率
+    out["k_pct"] = out["k_w"] / out["k_g"].where(out["k_g"] > 0)          # 對弱隊勝率
+    out["pct"] = out["abbreviation"].map(pct)                           # 整季勝率
+    out["rk_s"] = out["s_pct"].rank(ascending=False, method="min")      # 對強隊勝率 30 隊第幾
+    return out
+
+
+def champ_vs_strong(tgh, champs, league, cut=0.5):
+    """歷屆冠軍奪冠那一季例行賽，對「整季勝率五成以上的球隊」幾勝幾敗（12/05）。
+    tgh＝team_games 加上 games 的日期與球季（有 matchup）；對手＝matchup 最後一段的縮寫，舊隊名換成現在的
+    （例如 NJN → BKN、SEA → OKC），再到 league_team_seasons 查對手那一季的勝率。一位冠軍一列。"""
+    if any(x is None or x.empty for x in (tgh, champs, league)) or "matchup" not in tgh:
+        return pd.DataFrame()
+    d = tgh[tgh["season_type"] == "Regular Season"].copy()
+    d["team_id"] = pd.to_numeric(d["team_id"], errors="coerce")
+    c = champs[["season", "team_id", "abbreviation"]].copy()
+    c["team_id"] = pd.to_numeric(c["team_id"], errors="coerce")
+    d = d.merge(c, on=["season", "team_id"]).dropna(subset=["wl"])
+    if d.empty:
+        return pd.DataFrame()
+    d["opp"] = d["matchup"].astype(str).str.split().str[-1].replace(OLD_ABBR)
+    lg = _num(league[league["season_type"] == "Regular Season"], ["w", "gp"])
+    lg = lg.assign(opp_pct=lg["w"] / lg["gp"].where(lg["gp"] > 0))[["season", "abbreviation", "opp_pct"]]
+    d = d.merge(lg.rename(columns={"abbreviation": "opp"}), on=["season", "opp"], how="left")
+    d["win"] = (d["wl"] == "W").astype(int)
+    d["strong"] = d["opp_pct"] >= cut
+    keys = ["season", "abbreviation"]
+    s = d[d["strong"]].groupby(keys)["win"].agg(s_w="sum", s_g="size")
+    out = d.groupby(keys)["win"].agg(pct="mean", g="size").join(s).fillna({"s_w": 0, "s_g": 0})
+    out["miss"] = d[d["opp_pct"].isna()].groupby(keys).size()           # 查不到對手勝率的場數
+    out["miss"] = out["miss"].fillna(0)
+    out["s_pct"] = out["s_w"] / out["s_g"].where(out["s_g"] > 0)
+    out = out.reset_index()
+    out = out[out["miss"] <= out["g"] * 0.1]                            # 超過一成查不到對手的球季不算
+    return out.sort_values("season").reset_index(drop=True)
+
 # ===== 12/06 本季故事：淨勝分換算的勝場（畢氏勝率）=====
 PYTH_EXP = 14   # NBA 常用的次方（Daryl Morey 算過約 13.91，取整數 14）
 
