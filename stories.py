@@ -680,3 +680,535 @@ def team_feature(abbr, tg, pg, T, champs_p, champ_avg, axes, most_like, zh=lambd
             "title": f"{zh(abbr)} 最近 {n_recent} 場 {rec['w']}-{n_recent - rec['w']}、每場淨勝 {rec['margin']:+.1f} 分：{q}",
             "dek": "依序回答：數字 → 前後差在哪 → 誰在帶動 → 跟冠軍比 → 隱憂。",
             "sections": secs, "compare": pd.DataFrame(rows)}
+
+
+# =====================================================================
+# 球隊故事（2026-12-01）：每一支球隊都是主角——這一季、過去、下一步
+# 「這一季」用上面的 team_feature；這裡是「過去」和「下一步」。
+# 只寫資料算得出來的事：不寫交易傳聞、不寫奪冠機率。
+# =====================================================================
+ROUND_NAME = {0: "首輪", 1: "第二輪", 2: "分區決賽", 3: "總冠軍賽", 4: "奪冠"}
+
+
+def _po_text(r):
+    """季後賽結果的白話：沒進／首輪出局／打到分區決賽／奪冠"""
+    if not r["made_po"]:
+        return "沒進季後賽"
+    if r["rounds"] >= 4:
+        return "奪冠"
+    return "首輪出局" if r["rounds"] == 0 else f"打到{ROUND_NAME[r['rounds']]}"
+
+
+def _po_phrase(r):
+    """接在句子裡用：沒進季後賽／季後賽首輪出局／季後賽打到分區決賽／奪冠"""
+    t = _po_text(r)
+    return t if t in ("沒進季後賽", "奪冠") else "季後賽" + t
+
+
+def _eras(h):
+    """依「隊上得分王」切出時代：同一個人連續當 2 季以上得分王，就算一個時代"""
+    if "top_name" not in h:
+        return []
+    out, start = [], 0
+    names = list(h["top_name"].fillna(""))
+    for i in range(1, len(names) + 1):
+        if i == len(names) or names[i] != names[start]:
+            if names[start] and i - start >= 2:
+                out.append((start, i - 1))
+            start = i
+    return out
+
+
+def team_past(abbr, hist, row=None, zh=lambda a: a):
+    """球隊故事・過去：這支球隊過去每一季（hist＝season_stats.team_history）走過什麼；
+    row＝本季這隊的六角百分等級，用來找「隊史最像今年的一季」"""
+    if hist is None or hist.empty:
+        return None
+    h = hist.reset_index(drop=True)
+    n = len(h)
+    secs = []
+    # ① 一句話
+    po_n, titles = int(h["made_po"].sum()), list(h.loc[h["champion"], "season"])
+    best = h.loc[h["net_rating"].idxmax()]
+    worst = h.loc[h["net_rating"].idxmin()]
+    p1 = [f"資料庫裡的 {n} 季（{h['season'].iloc[0]}～{h['season'].iloc[-1]}），{zh(abbr)} 進了 <b>{po_n} 次季後賽</b>"
+          + (f"，拿下 <b>{len(titles)} 座總冠軍</b>（{'、'.join(titles)}）。" if titles else "，還沒拿過總冠軍。"),
+          f"最強的一季是 {best['season']}：{int(best['w'])}-{int(best['l'])}，淨效率 {best['net_rating']:+.1f}"
+          f"（聯盟第 {int(best['rk_net_rating'])}），{_po_phrase(best)}。",
+          f"最低潮是 {worst['season']}：{int(worst['w'])}-{int(worst['l'])}，淨效率 {worst['net_rating']:+.1f}。"]
+    secs.append({"h": "這支球隊的 " + str(n) + " 季", "p": p1})
+    # ② 時代
+    eras = _eras(h)
+    if eras:
+        p2 = []
+        for a, b in eras[-4:]:
+            seg = h.iloc[a:b + 1]
+            far = seg.loc[seg["rounds"].idxmax()] if seg["made_po"].any() else None
+            p2.append(f"{seg['season'].iloc[0]}～{seg['season'].iloc[-1]}：<b>{seg['top_name'].iloc[0]}</b> 的時代"
+                      f"（{len(seg)} 季當隊上得分王，季後賽 {int(seg['made_po'].sum())} 次"
+                      + (f"，最好成績{_po_text(far)}（{far['season']}）" if far is not None else "")
+                      + "）。")
+        secs.append({"h": "每個時代的主角", "p": p2})
+    # ③ 最近幾季
+    p3 = []
+    last = h.iloc[-1]
+    k = 0
+    for v in reversed(list(h["made_po"])):
+        if v != last["made_po"]:
+            break
+        k += 1
+    p3.append(f"上一季 {last['season']}：{int(last['w'])}-{int(last['l'])}，{_po_phrase(last)}。"
+              + (f"已經連續 {k} 季進季後賽。" if last["made_po"] and k >= 2 else
+                 (f"已經連續 {k} 季沒進季後賽。" if not last["made_po"] and k >= 2 else "")))
+    won = h[h["rounds"] >= 1]
+    if len(won):
+        lw = won.iloc[-1]
+        p3.append(f"最近一次在季後賽贏下系列賽是 {lw['season']}（{_po_text(lw)}）。")
+    secs.append({"h": "最近幾季", "p": p3})
+    # ④ 隊史最像今年的一季
+    if row is not None:
+        pc = [c for c in h.columns if c.startswith("p_") and c != "p_net_rating" and c in row.index]
+        if pc:
+            d = ((h[pc] - row[pc].astype(float)) ** 2).sum(axis=1) ** 0.5
+            j = d.idxmin()
+            sim = h.loc[j]
+            secs.append({"h": "隊史最像今年的一季", "p": [
+                f"今年的六角輪廓（進攻、防守、三分、籃板、助攻、失誤）最像隊史的 <b>{sim['season']}</b>："
+                f"那一季 {int(sim['w'])}-{int(sim['l'])}，{_po_phrase(sim)}。",
+                "這只是「打法長得像」，不是預測：陣容、對手和傷病都不一樣。"]})
+    return {"kicker": f"球隊故事・過去｜{zh(abbr)}",
+            "title": f"{zh(abbr)} 的 {n} 季：{po_n} 次季後賽、{len(titles)} 座冠軍",
+            "dek": "依序回答：整體走過什麼 → 每個時代的主角 → 最近幾季 → 隊史哪一季最像今年。",
+            "sections": secs, "compare": None}
+
+
+def _prev_season(s):
+    y = int(str(s)[:4]) - 1
+    return f"{y}-{str(y + 1)[2:]}"
+
+
+def team_next(abbr, row, champ_avg, lgp, champs, axes, zh=lambda a: a):
+    """球隊故事・下一步：跟歷屆冠軍的標準比，最該補什麼、該守住什麼；歷屆冠軍有沒有人從同樣的弱點補起來。
+    row＝本季這隊（含 p_、rk_）；lgp＝season_stats.league_profiles（每隊每季的百分等級）"""
+    if row is None or champ_avg is None or champ_avg.empty:
+        return None
+    gaps = sorted([(float(champ_avg[f"p_{c}"] - row[f"p_{c}"]), name, c) for name, c, _ in axes], reverse=True)
+    secs = []
+    need = [g for g in gaps if g[0] > 5][:2]
+    keep = [g for g in gaps if g[0] <= 0][-2:]
+    p1 = []
+    if need:
+        p1.append("最該補：" + "；".join(
+            f"<b>{nm}</b>（聯盟第 {int(row[f'rk_{c}'])}，百分等級 {row[f'p_{c}']:.0f}，歷屆冠軍平均 {champ_avg[f'p_{c}']:.0f}）"
+            for _, nm, c in need) + "。")
+    else:
+        p1.append("六項都不輸歷屆冠軍的平均太多，沒有明顯短板。")
+    if keep:
+        p1.append("要守住的強項：" + "、".join(f"<b>{nm}</b>（聯盟第 {int(row[f'rk_{c}'])}）" for _, nm, c in reversed(keep)) + "。")
+    secs.append({"h": "跟冠軍標準比：缺什麼、有什麼", "p": p1})
+    # 歷屆冠軍怎麼補
+    if need and lgp is not None and not lgp.empty and champs is not None and not champs.empty:
+        _, nm, c = need[0]
+        thr = float(champ_avg[f"p_{c}"]) - 15
+        rows_ = []
+        for s_, tid, ab in zip(champs["season"], champs["team_id"], champs.get("abbreviation", champs["team_id"])):
+            pre = lgp[(lgp["season"] == _prev_season(s_)) & (lgp["team_id"] == tid)]
+            now = lgp[(lgp["season"] == s_) & (lgp["team_id"] == tid)]
+            if len(pre) and len(now) and pre[f"p_{c}"].iloc[0] < thr:
+                rows_.append((s_, ab, int(pre[f"rk_{c}"].iloc[0]), int(now[f"rk_{c}"].iloc[0])))
+        up = [r_ for r_ in rows_ if r_[3] < r_[2]]
+        if rows_:
+            p2 = [f"歷屆冠軍裡，有 {len(rows_)} 位在奪冠前一季，{nm}也低於冠軍水準。"]
+            if up:
+                p2.append(f"其中 {len(up)} 位在奪冠那季把名次往前推：" + "；".join(
+                    f"{s_} {zh(ab)}（{nm}聯盟第 {a} → 第 {b}）" for s_, ab, a, b in up[-3:]) + "。")
+            if len(up) < len(rows_):
+                p2.append(f"另外 {len(rows_) - len(up)} 位奪冠那季{nm}沒有變好，是靠其他強項拿下冠軍：短板不一定要補滿。")
+            p2.append("想看冠軍奪冠前一季到奪冠那季的變化，可以對照冠軍故事「奪冠前一季」。")
+            secs.append({"h": f"歷屆冠軍怎麼面對{nm}這個短板", "p": p2})
+        else:
+            secs.append({"h": f"歷屆冠軍怎麼面對{nm}這個短板", "p": [
+                f"歷屆冠軍在奪冠前一季，{nm}幾乎都已經在冠軍水準附近：這個短板在冠軍裡沒有前例，要補的幅度很大。"]})
+    # 接下來看什麼（可以每週回來對照的數字）
+    p3 = []
+    for _, nm, c in need:
+        tgt = int(round(1 + (100 - float(champ_avg[f"p_{c}"])) / 100 * 29))     # 百分等級換回 30 隊的名次
+        p3.append(f"{nm}：現在聯盟第 {int(row[f'rk_{c}'])}；歷屆冠軍平均大約是聯盟第 {tgt} 名，追到這附近才算補上。")
+    if lgp is not None and not lgp.empty and champs is not None and not champs.empty:
+        cr = lgp.merge(champs[["season", "team_id"]], on=["season", "team_id"])["rk_net_rating"].dropna()
+        if len(cr):
+            top5 = float((cr <= 5).mean())
+            rk = int(row["rk_net_rating"])
+            p3.append(f"淨效率：現在聯盟第 {rk}；歷屆冠軍有 {top5:.0%} 在例行賽淨效率前 5 名"
+                      + ("，這一項已經在冠軍水準。" if rk <= 5 else "，要往前追。"))
+    secs.append({"h": "接下來看什麼", "p": p3})
+    return {"kicker": f"球隊故事・下一步｜{zh(abbr)}",
+            "title": f"{zh(abbr)} 要變成冠軍隊，最缺的是" + ("、".join(nm for _, nm, _ in need) if need else "穩定度") + "？",
+            "dek": "只用數據回答：跟歷屆冠軍的標準差多少 → 冠軍有沒有補過同樣的弱點 → 接下來看哪幾個數字。",
+            "sections": secs, "compare": None}
+
+
+def big_three_lines(B3, CB, zh=lambda a: a, n_top=10):
+    """第三主角（11/30）的發現框文字：誰最靠前三號、誰最分散、第三號誰扛最多，再和歷屆冠軍比。
+    B3＝season_stats.big_three 的結果（依列車順序）；CB＝season_stats.champ_big_three 的結果。回傳 (lines, check)"""
+    if B3 is None or B3.empty:
+        return [], None
+    hi = B3.sort_values("top3", ascending=False).iloc[0]
+    lo = B3.sort_values("top3").iloc[0]
+    t3 = B3.sort_values("s3", ascending=False).iloc[0]
+    lines = [f"最靠前三號的是{zh(hi['abbreviation'])}：{hi['n1']}、{hi['n2']}、{hi['n3']} 合計佔全隊得分 {_p(hi['top3'])}；"
+             f"最分散的是{zh(lo['abbreviation'])}（{_p(lo['top3'])}）",
+             f"第三號扛最多的是{zh(t3['abbreviation'])}的 {t3['n3']}：一個人佔全隊 {_p(t3['s3'])}"]
+    if CB is None or CB.empty:
+        return lines, "歷屆冠軍的對照需要 player_season_stats，目前讀不到。"
+    med, s3m = float(CB["top3"].median()), float(CB["s3"].median())
+    D = B3.head(n_top)
+    ok = D[D["top3"] >= med]
+    lines.append(f"列車前 {len(D)} 隊裡，有 {len(ok)} 隊的前三號合計比歷屆冠軍中位數（{_p(med)}）還高"
+                 + (f"：{'、'.join(zh(a) for a in ok['abbreviation'])}。" if len(ok) else "。"))
+    mx, mn = CB.iloc[0], CB.iloc[-1]
+    check = (f"歷屆 {len(CB)} 位冠軍的前三號得分手，例行賽合計佔全隊 {_p(med)}（中位數；最高 {mx['season']} {zh(mx['abbreviation'])} "
+             f"{_p(mx['top3'])}、最低 {mn['season']} {zh(mn['abbreviation'])} {_p(mn['top3'])}），第三號中位數佔 {_p(s3m)}。"
+             "高於或低於冠軍中位數都不代表會不會奪冠——冠軍裡兩種都有，要看冠軍故事「陣容深度」的全聯盟比較。")
+    return lines, check
+
+
+def go_ahead_lines(by, summ, champ_top=None, zh=lambda a: a):
+    """最後一擊（12/03）的發現框文字：誰投進最多超前球、幾成交給頭號得分手，再和歷屆冠軍頭號得分手的得分佔比對照。
+    by、summ＝season_stats.go_ahead_shots 的結果；champ_top＝歷屆冠軍頭號得分佔比的中位數（沒有就不寫）。回傳 (lines, check)"""
+    if by is None or by.empty or not summ.get("shots"):
+        return [], None
+    b = by.iloc[0]
+    tied = by[by["n"] == b["n"]]
+    who = "、".join(f"{r['player_name']}（{zh(r['team_abbr'])}）" for _, r in tied.head(3).iterrows())
+    lines = [f"本季投進最多「最後一擊」的是 {who}：各 {int(b['n'])} 球",
+             f"{summ['games']} 場關鍵時刻比賽裡，有 {summ['shots']} 場是在最後 5 分鐘才決定誰超前到底；"
+             f"這些超前球有 {_p(summ['three_share'])} 是三分、{_p(summ['ft_share'])} 是罰球"]
+    check = None
+    if summ.get("top_share") is not None:
+        lines.append(f"其中 {_p(summ['top_share'])} 是各隊頭號得分手投進的（紫色長條），其他都是隊友")
+        if champ_top is not None:
+            check = (f"歷屆冠軍的頭號得分手，例行賽平均得全隊 {_p(champ_top)} 的分（中位數，冠軍故事「陣容深度」）。"
+                     f"本季最後一擊交給頭號的比例是 {_p(summ['top_share'])}："
+                     + ("比他們平常的得分佔比高，最後關頭更集中在頭號身上。" if summ["top_share"] > champ_top
+                        else "沒有比平常的得分佔比高，最後關頭也常常是隊友出手。")
+                     + "歷史比賽沒有逐回合紀錄，所以沒辦法算歷屆冠軍自己的最後一擊。")
+    return lines, check
+
+# ===== 12/04 新增：開季步調（複製下面全部，貼在你的 stories.py 最後面）=====
+
+
+def pace_lines(F, n, CF, order=None, zh=lambda a: a, n_top=10):
+    """開季步調（12/04）的發現框文字：前 n 場誰贏最多、列車前 10 隊誰追上冠軍的開季步調、冠軍開季慢的例子。
+    F＝season_stats.first_n_record；CF＝season_stats.champ_first_n；order＝依冠軍指數排好的球隊代號。回傳 (lines, check)"""
+    if F is None or F.empty or not n:
+        return [], None
+    best = F.sort_values(["w_n", "w_all"], ascending=False).iloc[0]
+    tie = F[F["w_n"] == best["w_n"]]
+    who = "、".join(zh(a) for a in tie["abbreviation"])
+    lines = [f"前 {n} 場贏最多的是{who}：{int(best['w_n'])}-{n - int(best['w_n'])}"]
+    if CF is None or CF.empty:
+        return lines, "歷屆冠軍的對照需要 team_games、games、champions 三張表，目前讀不到。"
+    med = float(CF["w_n"].median())
+    D = F.set_index("abbreviation").reindex(order[:n_top]).dropna(subset=["w_n"]).reset_index() if order else F
+    ok = D[D["w_n"] >= med]
+    lines.append(f"列車前 {len(D)} 隊裡，有 {len(ok)} 隊的前 {n} 場追上歷屆冠軍的中位數（{med:g} 勝）"
+                 + (f"：{'、'.join(zh(a) for a in ok['abbreviation'])}。" if len(ok) else "。"))
+    slow = CF.sort_values(["w_n", "season"]).iloc[0]
+    lines.append(f"開季最慢的冠軍是 {slow['season']} {zh(slow['abbreviation'])}：前 {n} 場 {int(slow['w_n'])}-{n - int(slow['w_n'])}，"
+                 f"整季勝率還是有 {_p(slow['pct_all'])}——開季慢，不代表沒機會。")
+    up = int((CF["pct_all"] > CF["pct_n"]).sum())
+    check = (f"歷屆 {len(CF)} 位冠軍奪冠那季，前 {n} 場勝場中位數 {med:g} 勝（勝率 {_p(med / n)}）；"
+             f"其中 {up} 位整季勝率比前 {n} 場還高，也就是開季之後越打越好。"
+             "冠軍故事「月份趨勢」看的是冠軍整季每個月怎麼變；這裡只看最前面這一段。"
+             f"前 {n} 場只佔整季 82 場的 {n / 82:.0%}，一兩場的差別都還很大。")
+    return lines, check
+
+# ===== 12/05 新增：打強隊（複製下面全部，貼在你的 stories.py 最後面）=====
+def strong_lines(VS, CV, order, zh=lambda a: a, n_top=10):
+    """打強隊（12/05）的發現框文字：誰對強隊贏最多、列車前 10 隊誰達到歷屆冠軍對強隊的勝率、冠軍裡最低的例子。
+    VS＝season_stats.vs_strong；CV＝season_stats.champ_vs_strong；order＝依列車順序的球隊縮寫。回傳 (lines, check)"""
+    if VS is None or VS.empty:
+        return [], None
+    ok_g = VS[VS["s_g"] >= 5]
+    best = (ok_g if len(ok_g) else VS).sort_values(["s_pct", "s_g"], ascending=False).iloc[0]
+    lines = [f"對強隊打得最好的是{zh(best['abbreviation'])}：對勝率五成以上的球隊 {int(best['s_w'])}-{int(best['s_g'] - best['s_w'])}"
+             f"（{_p(best['s_pct'])}）"]
+    D = VS.set_index("abbreviation").reindex([a for a in order if a in set(VS["abbreviation"])][:n_top]).reset_index()
+    gap = (D["k_pct"] - D["s_pct"]).dropna()
+    if len(gap):
+        ks, ss_ = D["k_pct"].mean(), D["s_pct"].mean()
+        lines.append(f"列車前 {len(D)} 隊對弱隊平均贏 {_p(ks)}，對強隊 {_p(ss_)}"
+                     + (f"，少了 {(ks - ss_) * 100:.0f} 個百分點。" if ks > ss_ else "，對強隊反而不比較差。"))
+    if CV is None or CV.empty:
+        return lines, "歷屆冠軍的對照需要 team_games、games、league_team_seasons、champions 四張表，目前讀不到。"
+    med = float(CV["s_pct"].median())
+    ok = D[D["s_pct"] >= med]
+    lines.append(f"列車前 {len(D)} 隊裡，有 {len(ok)} 隊對強隊的勝率達到歷屆冠軍的中位數（{_p(med)}）"
+                 + (f"：{'、'.join(zh(a) for a in ok['abbreviation'])}。" if len(ok) else "。"))
+    lo = CV.sort_values("s_pct").iloc[0]
+    check = (f"歷屆 {len(CV)} 位冠軍奪冠那季，對整季勝率五成以上的球隊勝率中位數 {_p(med)}"
+             f"（最低：{lo['season']} {zh(lo['abbreviation'])} {int(lo['s_w'])}-{int(lo['s_g'] - lo['s_w'])}、{_p(lo['s_pct'])}）。"
+             "冠軍故事「籤運與傷兵」看的是季後賽對手強不強；這裡看例行賽遇到強隊時贏不贏。"
+             "本季的強弱用對手到今天為止的勝率，開季一兩場就可能讓一隊從強變弱，只能當早期訊號。")
+    return lines, check
+
+# ===== 12/06 本季故事：淨勝分換算的勝場 =====
+def pythag_lines(P, top10, CP=None, NX=None, zh=lambda a: a):
+    """淨勝分換算（12/06）的發現框文字：誰比得分差多贏最多、列車前 10 隊誰的戰績有一部分是險勝撐起來的，
+    再和歷屆冠軍的場均淨勝分比；回傳 (發現的幾句, 對照框的一句)。"""
+    lines, chk = [], "歷屆冠軍的對照需要 league_team_seasons（pts、opp_pts）和 champions，目前讀不到。"
+    if P is None or P.empty:
+        return lines, chk
+    b = P.sort_values("luck", ascending=False).iloc[0]
+    lines.append(f"比得分差多贏最多的是{zh(b['abbreviation'])}：實際 {int(b['w'])} 勝，用得分、失分換算只值 "
+                 f"{b['exp_w']:.1f} 勝，多贏 {b['luck']:.1f} 場；5 分以內的比賽 {b['close_w']}-{b['close_g'] - b['close_w']}。")
+    T = P[P["abbreviation"].isin(top10)]
+    up = T[T["luck"] >= 2].sort_values("luck", ascending=False)
+    if len(up):
+        lines.append(f"列車前 10 隊裡，{len(up)} 隊比換算多贏 2 場以上："
+                     + "、".join(f"{zh(a)}（+{v:.1f}）" for a, v in zip(up["abbreviation"], up["luck"]))
+                     + "——戰績有一部分是險勝撐起來的，得分差沒有戰績那麼好看。")
+    else:
+        lines.append("列車前 10 隊的戰績都和得分差對得上（沒有一隊多贏 2 場以上）。")
+    if CP is not None and len(CP):
+        med_m, med_l = CP["margin"].median(), CP["luck82"].median()
+        ok = T[T["margin"] >= med_m]
+        lines.append(f"歷屆冠軍奪冠那季場均淨勝分的中位數是 {med_m:+.1f} 分；列車前 10 隊有 {len(ok)} 隊達到"
+                     + (f"：{'、'.join(zh(a) for a in ok['abbreviation'])}。" if len(ok) else "。"))
+        lo = CP.loc[CP["luck82"].idxmin()]
+        how = ("冠軍的戰績和得分差對得上，靠的是平常就贏很多分，不是險勝" if abs(med_l) < 1.5 else
+               "冠軍的戰績比得分差還好，險勝也贏得比較多" if med_l > 0 else "冠軍的戰績比得分差還差一點")
+        chk = (f"歷屆 {len(CP)} 位冠軍：實際勝場和換算勝場的差，中位數是每 82 場 {med_l:+.1f} 場——{how}"
+               + (f"（最「吃虧」的：{lo['season']} {zh(lo['abbreviation'])}，比換算少贏 {abs(lo['luck82']):.1f} 場還是奪冠）"
+                  if lo["luck82"] < 0 else "") + "。")
+    if NX is not None and {"多贏", "少贏"}.issubset(NX.index):
+        chk += (f" 驗證：歷年比換算多贏 3 場以上的 {int(NX.loc['多贏', 'n'])} 個隊季，下一季勝率平均 "
+                f"{NX.loc['多贏', 'chg']:+.0f} 個百分點；少贏 3 場以上的 {int(NX.loc['少贏', 'n'])} 個隊季平均 "
+                f"{NX.loc['少贏', 'chg']:+.0f} 個百分點。")
+    return lines, chk
+
+# ===== 12/07 新增：大勝與大敗（複製下面全部，貼在你的 stories.py 最後面）=====
+def blowout_lines(B, top, CB, med, zh=lambda a: a):
+    """大勝與大敗（12/07）的發現文字。B＝ss.blowouts 的結果、top＝列車前 10 隊的縮寫、
+    CB／med＝ss.champ_blowouts 的結果（讀不到歷史時是空的）。回傳 (發現的幾句話, 對照框的一句話)。"""
+    lines, chk = [], "歷屆冠軍的對照需要先在 Supabase 執行 docs/sql/2026-12-07_大勝與大敗.sql（建立 team_margin_mv）。"
+    if B is None or B.empty:
+        return ["本季還沒有已打完的例行賽。"], chk
+    T = B[B["abbreviation"].isin(top)]
+    best = B.iloc[0]                       # B 已經依被打爆率由少到多排
+    lines.append(f"本季最少被打爆的是{zh(best['abbreviation'])}：{int(best['g'])} 場只有 {int(best['big_l'])} 場輸 15 分以上"
+                 f"（輸球平均只輸 {best['loss_avg']:.1f} 分）。" if pd.notna(best["loss_avg"]) else
+                 f"本季最少被打爆的是{zh(best['abbreviation'])}：{int(best['g'])} 場還沒輸過球。")
+    worst = T.sort_values("big_l_rate", ascending=False).iloc[0] if len(T) else None
+    if worst is not None and worst["big_l"] > 0:
+        lines.append(f"列車前 10 隊裡最常被打爆的是{zh(worst['abbreviation'])}：{int(worst['l'])} 場輸球有 {int(worst['big_l'])} 場輸 15 分以上"
+                     f"（30 隊第 {int(worst['rk_big_l'])} 少）。")
+    if med.get("冠軍") is not None:
+        cm = med["冠軍"]
+        ok = T[T["big_l_rate"] <= cm]
+        lines.append(f"歷屆冠軍奪冠那季，平均每 100 場只有 {cm * 100:.0f} 場被打爆；列車前 10 隊有 {len(ok)} 隊做得到"
+                     + (f"：{'、'.join(zh(a) for a in ok['abbreviation'])}。" if len(ok) else "。"))
+        rows = [f"其他強隊 {med['其他強隊'] * 100:.0f} 場" if "其他強隊" in med else "",
+                f"全聯盟 {med['全聯盟'] * 100:.0f} 場" if "全聯盟" in med else ""]
+        worst_c = CB.loc[CB["big_l_rate"].idxmax()] if len(CB) else None
+        chk = (f"歷屆 {len(CB)} 位冠軍：每 100 場被打爆 {cm * 100:.0f} 場（中位數）；"
+               + "、".join(r for r in rows if r) + "。"
+               + (f"最常被打爆、最後還是奪冠的是 {worst_c['season']} {zh(worst_c['abbreviation'])}"
+                  f"（{int(worst_c['games'])} 場被打爆 {int(worst_c['big_l'])} 場）。" if worst_c is not None else "")
+               + "冠軍故事「贏球與輸球」：冠軍輸球時哪一項掉最多；這裡看的是輸得多慘。本季每隊只打二十幾場，一兩場就差很多。")
+    return lines, chk
+
+# ===== 12/08 新增：主力負荷（複製下面全部，貼在你的 stories.py 最後面）=====
+
+
+def star_minutes_lines(SM, CM, zh=lambda a: a, n_top=10):
+    """主力負荷（12/08）的發現框文字：誰的頭號打最多、最少分鐘，列車前段有幾隊比歷屆冠軍的頭號打更多。
+    SM＝season_stats.star_minutes 的結果（依列車順序）；CM＝season_stats.champ_star_minutes 的結果。回傳 (lines, check)"""
+    if SM is None or SM.empty:
+        return [], None
+    hi = SM.sort_values("mpg", ascending=False).iloc[0]
+    lo = SM.sort_values("mpg").iloc[0]
+    lines = [f"頭號得分手打最多的是{zh(hi['abbreviation'])}的 {hi['player_name']}：每場 {hi['mpg']:.1f} 分鐘"
+             f"（30 隊第 1），打滿 40 分鐘以上 {int(hi['g40'])} 場；最少的是{zh(lo['abbreviation'])}的 "
+             f"{lo['player_name']}（{lo['mpg']:.1f} 分鐘）"]
+    g40 = SM.sort_values(["g40", "mpg"], ascending=False).iloc[0]
+    if g40["g40"] > 0 and g40["player_name"] != hi["player_name"]:
+        lines.append(f"打滿 40 分鐘以上最多場的是{zh(g40['abbreviation'])}的 {g40['player_name']}（{int(g40['g40'])} 場）。")
+    if CM is None or CM.empty:
+        return lines, "歷屆冠軍的對照需要 player_season_stats，目前讀不到。"
+    med = float(CM["mpg"].median())
+    D = SM.head(n_top)
+    over = D[D["mpg"] >= med]
+    lines.append(f"列車前 {len(D)} 隊裡，有 {len(over)} 隊的頭號得分手比歷屆冠軍的頭號（中位數 {med:.1f} 分鐘）打得更多"
+                 + (f"：{'、'.join(zh(a) for a in over['abbreviation'])}。" if len(over) else "。"))
+    mx, mn = CM.iloc[0], CM.iloc[-1]
+    check = (f"歷屆 {len(CM)} 位冠軍的頭號得分手，奪冠那季例行賽每場打 {med:.1f} 分鐘（中位數；最多 {mx['season']} "
+             f"{zh(mx['abbreviation'])} {mx['player_name']} {mx['mpg']:.1f} 分鐘、最少 {mn['season']} {zh(mn['abbreviation'])} "
+             f"{mn['player_name']} {mn['mpg']:.1f} 分鐘）。冠軍故事「例行賽與季後賽」：進了季後賽，球星的上場時間會再往上加，"
+             "所以例行賽就打很多分鐘的球隊，到季後賽能加的空間比較小。打得多不代表會輸，這裡只呈現負荷。")
+    return lines, check
+
+def three_point_lines(TP, CT, top10, zh=lambda a: a):
+    """三分球（12/09）的發現框：本季誰投最準、誰投最多；列車前 10 隊有幾隊的命中率排名達到歷屆冠軍中位數；回傳（幾句發現, 對照框, 冠軍水準的命中率）。"""
+    lines, chk, cut = [], "歷屆冠軍的對照需要 league_team_seasons 與 champions 兩張表，目前讀不到。", None
+    if TP is None or TP.empty:
+        return lines, chk, cut
+    best = TP.sort_values("pct", ascending=False).iloc[0]
+    most = TP.sort_values("rate", ascending=False).iloc[0]
+    lines.append(f"本季三分投最準的是{zh(best['abbreviation'])}：命中率 {best['pct']:.1%}"
+                 f"（三分出手佔全部出手 {best['rate']:.0%}，30 隊第 {int(best['rk_rate'])} 多）。")
+    lines.append(f"三分投最多的是{zh(most['abbreviation'])}：全部出手有 {most['rate']:.0%} 是三分，"
+                 f"命中率 {most['pct']:.1%}（30 隊第 {int(most['rk_pct'])}）。")
+    n = min(10, len(TP))
+    if n >= 5:
+        hi_rate = TP.nsmallest(n, "rk_rate")["win_pct"].mean()
+        hi_pct = TP.nsmallest(n, "rk_pct")["win_pct"].mean()
+        lines.append(f"三分出手佔比前 {n} 隊平均勝率 {hi_rate:.0%}；三分命中率前 {n} 隊平均勝率 {hi_pct:.0%}。")
+    if CT is not None and len(CT):
+        med_pct, med_rate = float(CT["rk_pct"].median()), float(CT["rk_rate"].median())
+        k = max(1, min(len(TP), int(round(med_pct))))
+        cut = float(TP.sort_values("pct", ascending=False)["pct"].iloc[k - 1])   # 本季第 k 名的命中率＝冠軍水準
+        ok = TP[TP["abbreviation"].isin(top10) & (TP["pct"] >= cut)]
+        lines.append(f"列車前 10 隊裡，有 {len(ok)} 隊的三分命中率排進本季前 {k} 名（歷屆冠軍的中位數）"
+                     + (f"：{'、'.join(zh(a) for a in ok['abbreviation'])}。" if len(ok) else "。"))
+        low = CT.sort_values("rk_pct", ascending=False).iloc[0]
+        chk = (f"歷屆 {len(CT)} 位冠軍奪冠那季（例行賽，和同一季的球隊比）：三分命中率排名中位數第 {med_pct:.0f}、"
+               f"三分出手佔比排名中位數第 {med_rate:.0f}"
+               + ("——冠軍比較一致的是「投得準」，不一定「投得多」。" if med_pct < med_rate else "。")
+               + f"命中率排名最後面的冠軍：{low['season']} {zh(low['abbreviation'])}（第 {int(low['rk_pct'])}）。"
+               "冠軍故事「冠軍密碼」Q2：三分球時代。本季每隊只打二十幾場，命中率一兩場手感就會差 1 個百分點。")
+    return lines, chk, cut
+
+# ===== 12/10 新增：三分防守的文字（複製這一段，貼在 stories.py 最後面）=====
+
+
+def three_defense_lines(D, stab, CD, top10, zh=lambda a: a):
+    """三分防守（12/10）的發現框文字。D、stab＝season_stats.three_defense 的結果；
+    CD＝season_stats.champ_three_defense 的結果；top10＝列車前 10 隊縮寫。回傳 (幾句發現, 對照框, 冠軍水準)"""
+    if D is None or D.empty:
+        return [], None, None
+    a, b = D.iloc[0], D.sort_values("rate").iloc[0]
+    lines = [f"三分防守數字最好的是{zh(a['abbreviation'])}：對手三分只投進 {a['pct']:.1%}（全聯盟最低）",
+             f"最不讓對手投三分的是{zh(b['abbreviation'])}：對手每 100 次出手只有 {b['rate'] * 100:.0f} 次是三分"
+             f"（對手三分命中率第 {int(b['rk_pct'])} 低）。"]
+    if stab and pd.notna(stab["r_pct"]) and pd.notna(stab["r_rate"]):
+        gap = stab["r_rate"] - stab["r_pct"]
+        tail = ("「少讓對手投」前後半段比較一致，比較像球隊自己能控制的；「對手投不進」比較常變，多少帶點運氣。" if gap >= 0.15 else
+                "「對手投不進」前後半段反而比較一致，本季的好防守不全是運氣。" if gap <= -0.15 else
+                "兩個差不多，現在還分不出哪一個比較靠本事。")
+        lines.append(f"把每隊的比賽切成前後兩半比一比（r 越接近 1＝前後越像）：少讓對手投 r ＝ {stab['r_rate']:+.2f}、"
+                     f"對手投不進 r ＝ {stab['r_pct']:+.2f}。{tail}")
+    if CD is None or CD.empty:
+        return lines, "歷屆冠軍的對照需要 league_team_seasons 的對手三分資料，目前讀不到。", None
+    mp, mr = float(CD["rk_pct"].median()), float(CD["rk_rate"].median())
+    s = D["pct"].sort_values().reset_index(drop=True)
+    cut = float(s.iloc[min(max(int(round(mp)), 1), len(s)) - 1])      # 冠軍中位數的名次 → 本季那一名的數字
+    ok = D[D["abbreviation"].isin(top10) & (D["pct"] <= cut)]
+    lines.append(f"列車前 {len(D[D['abbreviation'].isin(top10)])} 隊裡，有 {len(ok)} 隊達到冠軍水準（對手三分 {cut:.1%} 以下）"
+                 + (f"：{'、'.join(zh(x) for x in ok['abbreviation'])}。" if len(ok) else "。"))
+    word = ("「對手投不進」排得比較前面" if mp < mr else "「少讓對手投」排得比較前面" if mr < mp else "兩項排名一樣")
+    worst = CD.loc[CD["rk_pct"].idxmax()]
+    check = (f"歷屆 {len(CD)} 位冠軍，對手三分命中率排名中位數第 {mp:.0f} 低、對手三分出手佔比第 {mr:.0f} 少："
+             f"{word}。也有例外：{worst['season']} {zh(worst['abbreviation'])} 讓對手三分命中率排到第 {int(worst['rk_pct'])} 低，還是奪冠。"
+             "冠軍故事「防守端」第 4 節有每一季的比較。")
+    return lines, check, cut
+
+def shot_edge_lines(E, CE, r_now=None, r_hist=None, top10=(), zh=lambda a: a):
+    """出手機會（12/11）的發現框文字：誰每場多出手最多、靠失誤還是靠籃板，列車前 10 隊幾隊達到冠軍水準。
+    E＝season_stats.shot_edge 的表；CE＝season_stats.champ_shot_edge 的冠軍表。回傳 (lines, check, cut)
+    cut＝冠軍水準：歷屆冠軍名次中位數，換成本季那一名的「每場多出手幾次」（讀不到歷史就是 None）"""
+    if E is None or E.empty:
+        return [], None, None
+    S = E.sort_values("fga_d", ascending=False)
+    hi, lo = S.iloc[0], S.iloc[-1]
+    if max(hi["tov_d"], hi["oreb_d"]) < 0.3:
+        src = "失誤和進攻籃板都和對手差不多，多出來的出手來自別的地方（例如比較少上罰球線：被犯規的那一次不算投籃出手）"
+    else:
+        src = "主要靠" + ("少失誤" if hi["tov_d"] >= hi["oreb_d"] else "搶進攻籃板")
+    lines = [f"每場比對手多出手最多的是{zh(hi['abbreviation'])}：{hi['fga_d']:+.1f} 次"
+             f"（失誤差 {hi['tov_d']:+.1f}、進攻籃板差 {hi['oreb_d']:+.1f}，{src}）；"
+             f"最少的是{zh(lo['abbreviation'])}（{lo['fga_d']:+.1f} 次）"]
+    if r_now is not None:
+        word = "有一點關係" if abs(r_now) >= 0.3 else "幾乎沒有關係"
+        lines.append(f"本季 30 隊「每場多出手幾次」和勝率的相關係數 r ＝ {r_now:+.2f}（{word}）")
+    if CE is None or CE.empty:
+        return lines, "歷屆冠軍的對照需要 league_team_seasons（fga、opp_fga、tov、opp_tov）和 champions，目前讀不到。", None
+    med_rk = float(CE["rk"].median())
+    k = int(max(1, min(len(S), round(med_rk))))
+    cut = float(S["fga_d"].iloc[k - 1])
+    D = E[E["abbreviation"].isin(list(top10))]
+    ok = D[D["fga_d"] >= cut]
+    lines.append(f"列車前 {len(D)} 隊裡，有 {len(ok)} 隊達到冠軍水準（每場多出手 {cut:+.1f} 次以上）"
+                 + (f"：{'、'.join(zh(a) for a in ok['abbreviation'])}。" if len(ok) else "。"))
+    pos = float((CE["fga_d"] > 0).mean())
+    worst = CE.sort_values("rk", ascending=False).iloc[0]
+    check = (f"歷屆 {len(CE)} 位冠軍奪冠那季，「每場比對手多出手幾次」在同一季排名的中位數是第 {med_rk:.0f} 名，"
+             f"{pos:.0%} 的冠軍出手比對手多；排最後面的是 {worst['season']} {zh(worst['abbreviation'])}"
+             f"（第 {int(worst['rk'])} 名、每場 {worst['fga_d']:+.1f} 次）——出手少一樣可以靠投得準奪冠。"
+             + (f"歷年全聯盟「出手差 × 勝率」r ＝ {r_hist:+.2f}。" if r_hist is not None else "")
+             + "冠軍故事「贏球與輸球」：冠軍輸球時掉最多的是命中率，失誤和進攻籃板這類「努力型」數據掉得少。")
+    return lines, check, cut
+
+# ===== 12/14 新增：高效得分手（複製下面全部，貼在你的 stories.py 最後面）=====
+
+
+def efficient_lines(E, CH, top_ids=(), zh=lambda a: a):
+    """高效得分手（12/14）的發現框文字：誰最有效率、列車前段的頭號得分手有幾位達到歷屆冠軍頭號的水準。
+    E＝season_stats.efficient_scorers；CH＝season_stats.champ_top_scorer_ts；top_ids＝列車前 10 隊的縮寫。回傳 (lines, check)"""
+    if E is None or E.empty:
+        return [], None
+    e0 = E.iloc[0]
+    lg = float(e0["lg_ts"])
+    lines = [f"場均 18 分以上的 {len(E)} 位主力裡，最有效率的是{zh(e0['abbreviation'])}的 {e0['player_name']}："
+             f"真實命中率 {_p(e0['ts'], 1)}，比聯盟平均（{_p(lg, 1)}）高 {e0['rel'] * 100:.1f} 個百分點，場均 {e0['pts_g']:.1f} 分"]
+    lo = E.iloc[-1]
+    if lo["rel"] < 0:
+        lines.append(f"效率最低的是{zh(lo['abbreviation'])}的 {lo['player_name']}（比聯盟平均低 {-lo['rel'] * 100:.1f} 個百分點）："
+                     "得分多，但要投比較多球才拿得到")
+    if CH is None or CH.empty:
+        return lines, "歷屆冠軍的對照需要 player_season_stats 和 league_team_seasons，目前讀不到。"
+    med = float(CH["rel"].median())
+    hl = lambda v: f"高 {v * 100:.1f}" if v >= 0 else f"低 {-v * 100:.1f}"     # 正數寫「高」、負數寫「低」
+    T = E[E["is_top"] & E["abbreviation"].isin(list(top_ids))]
+    ok = T[T["rel"] >= med]
+    lines.append(f"列車前 10 隊的頭號得分手裡，有 {len(T)} 位場均 18 分以上；其中 {len(ok)} 位的效率達到歷屆冠軍頭號得分手的中位數"
+                 f"（比聯盟平均{hl(med)} 個百分點）" + (f"：{'、'.join(ok['player_name'])}。" if len(ok) else "。"))
+    hi, lw = CH.iloc[0], CH.iloc[-1]
+    below = int((CH["rel"] < 0).sum())
+    check = (f"歷屆 {len(CH)} 位冠軍的頭號得分手，例行賽真實命中率比同季聯盟平均{hl(med)} 個百分點（中位數）；"
+             f"最高 {hi['season']} {hi['player_name']}（{hi['rel'] * 100:+.1f}）、最低 {lw['season']} {lw['player_name']}"
+             f"（{lw['rel'] * 100:+.1f}）。{len(CH)} 位裡有 {below} 位比聯盟平均低——"
+             + ("大多數冠軍的頭號得分手都比聯盟平均準，但不是每一位都是。" if below * 2 < len(CH)
+                else "冠軍的頭號得分手不一定比聯盟平均準。")
+             + "歷史是整季 82 場，本季才二十幾場。")
+    return lines, check
+
+# ===== 12/15 新增：籃板的故事文字（複製下面全部，貼在你的 stories.py 最後面）=====
+
+
+def rebound_lines(R, R10, CR, side, hist=None, zh=lambda a: a):
+    """籃板（12/15）的發現框文字：回傳 (句子串列, 對照假設)。side＝"dreb"（防守籃板）或 "oreb"（進攻籃板）。
+    R＝rebound_table（30 隊）、R10＝列車前 10 隊、CR＝champ_rebound_ranks、hist＝rebound_win_split 的結果"""
+    name = "防守籃板" if side == "dreb" else "進攻籃板"
+    what = "對手投不進的球，被他們搶下" if side == "dreb" else "自己投不進的球，搶回來"
+    best = R.sort_values(f"{side}_pct", ascending=False).iloc[0]
+    lines = [f"{name}最好的是{zh(best['abbreviation'])}：{what} {best[f'{side}_pct']:.1%}"
+             f"（比聯盟平均多 {best[f'{side}_rel']:.1f} 個百分點，30 隊第 1）"]
+    chk = "歷屆冠軍的對照需要 league_team_seasons（oreb_pct、dreb_pct）和 champions，目前讀不到。"
+    if CR is not None and len(CR):
+        med = float(CR[f"rk_{side}"].median())
+        ok = R10[R10[f"rk_{side}"] <= med]
+        lines.append(f"列車前 10 隊裡，有 {len(ok)} 隊的{name}排進歷屆冠軍的中位數（30 隊第 {med:g} 名）以內"
+                     + (f"：{'、'.join(zh(a) for a in ok['abbreviation'])}。" if len(ok) else "。"))
+        late = CR[CR[f"rk_{side}"] >= 16]
+        worst = CR.sort_values(f"rk_{side}").iloc[-1]
+        chk = (f"歷屆 {len(CR)} 位冠軍奪冠那季，{name}排名中位數第 {med:g} 名；"
+               f"{len(late)} 位排在第 16 名以後（最後面的是 {worst['season']} {zh(worst['abbreviation'])}，第 {worst[f'rk_{side}']:.0f}）。")
+        chk += ("所以這一項不是每位冠軍都有的共同條件。" if len(late) >= len(CR) / 4 else "大部分冠軍這一項都在聯盟前半段。")
+    if hist is not None and hist[2]:
+        top, bot, ns = hist
+        lines.append(f"歷年 {ns} 季、每季 30 隊一起看：{name}同季前 5 名的球隊平均勝率 {top:.0%}，後 5 名 {bot:.0%}。")
+    lines.append("讀法：長條往右＝比聯盟平均搶得多；紫色＝排名追上歷屆冠軍的中位數。"
+                 "防守籃板率和進攻籃板率是同一顆球的兩面：我們的防守籃板，就是對手沒搶到的進攻籃板。")
+    return lines, chk
