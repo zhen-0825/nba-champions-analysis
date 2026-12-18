@@ -2855,6 +2855,44 @@ if PAGE == "奪冠列車":
                 st.caption("三節打完＝第四節開打前的比分（前三節得分加總）；三節打完平手的比賽兩邊都不算。"
                            "只算有逐回合紀錄、而且比分和官方一致的例行賽。")
 
+        # ===== 22. 第四節淨勝分：誰靠收尾贏球（本季故事 2026-12-18）=====
+        Q22, G22 = ss.quarter_margins(FL21)
+        slot22 = section("22　第四節淨勝分：誰靠收尾贏球",
+                         "把每一場拆成四節，每一節算「我得幾分 − 對手得幾分」。長條＝第四節平均贏或輸對手幾分；"
+                         "紫色＝第四節比前三節每一節更會贏（收尾型），灰色＝前面贏得比較多。冠軍指數前 10 隊。", anchor="train22")
+        if Q22.empty:
+            st.info("本季還沒有逐回合紀錄（pbp_game_flow）。在電腦上打 python load_pbp.py --all 補齊後就會出現。")
+        else:
+            R22 = T[["abbreviation"]].head(10).merge(Q22, on="abbreviation", how="inner")
+            R22 = R22[R22["n"] >= 5]
+            if R22.empty:
+                st.caption("列車前 10 隊有逐節紀錄的比賽都還不到 5 場。")
+            else:
+                v22 = list(R22["q4"])
+                fig = hbar([zh(a) for a in R22["abbreviation"]], v22,
+                           [ACCENT if e > 0 else SEASON_GREY for e in R22["q4_edge"]],
+                           [f"第四節 {q:+.1f}｜前三節每節 {f:+.1f}（{int(n)} 場）" for q, f, n in zip(R22["q4"], R22["first3_per_q"], R22["n"])],
+                           34 * len(R22) + 50, zero=True)
+                lo, hi = min(v22 + [0]), max(v22 + [0])
+                span = max(hi - lo, 1.0)
+                fig.update_xaxes(range=[lo - span * 0.1, hi + span * 2.2])    # 右邊多留空間給長條旁的字
+                st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+            reg22 = S["tg"][S["tg"]["season_type"] == "Regular Season"]["game_id"].nunique()
+            lines, chk = sto.quarter_lines(Q22, G22, zh, list(T["abbreviation"].head(10)), reg22)
+            insight(lines, where=slot22, check=chk)
+            to_story("冠軍密碼", "train_to_code22")
+            with st.expander("全部球隊：四節各贏或輸幾分"):
+                A22 = Q22.sort_values("q4", ascending=False)
+                nice_table(pd.DataFrame({
+                    "球隊": [zh(a) for a in A22["abbreviation"]], "_key": A22["abbreviation"],
+                    "有紀錄的場數": A22["n"].astype(int),
+                    "第一節": [f"{v:+.1f}" for v in A22["q1"]], "第二節": [f"{v:+.1f}" for v in A22["q2"]],
+                    "第三節": [f"{v:+.1f}" for v in A22["q3"]], "第四節": [f"{v:+.1f}" for v in A22["q4"]],
+                    "第四節 − 前三節每節": [f"{v:+.1f}" for v in A22["q4_edge"]]}),
+                    num_cols=("有紀錄的場數", "第一節", "第二節", "第三節", "第四節", "第四節 − 前三節每節"),
+                    signed_cols=("第一節", "第二節", "第三節", "第四節", "第四節 − 前三節每節"), dot_col="球隊", colors=TEAM_COLORS)
+                st.caption("每一格＝這一隊這一節平均贏（＋）或輸（−）對手幾分；延長賽不算。只算有逐回合紀錄、而且比分和官方一致的例行賽。")
+
 # ---------- 焦點人物：本季誰最值得看？（2026-11-23 改版新頁）----------
 if PAGE == "焦點人物":
     S = season_data()

@@ -1627,3 +1627,37 @@ def champ_series_behind(tgh, champs):
     s = (d.groupby(["season", "abbreviation", "rnd", "opp"])
          .agg(w=("win", "sum"), l=("lose", "sum"), behind=("behind", "any")).reset_index())
     return s[s["w"] == 4].reset_index(drop=True)
+
+
+# ===== 第四節淨勝分：誰靠收尾贏球（本季故事 2026-12-18）=====
+def quarter_margins(flow):
+    """第四節淨勝分（12/18）：每隊本季例行賽每一節平均贏或輸對手幾分，以及第四節和前三節的差。
+    flow＝pbp_game_flow（一場一列，home_periods／away_periods＝每節得分）。回傳 (每隊一列的表, 每場兩列的明細)；延長賽不算。"""
+    if flow is None or flow.empty or "home_periods" not in flow:
+        return pd.DataFrame(), pd.DataFrame()
+    f = flow.copy()
+    if "season_type" in f:
+        f = f[f["season_type"] == "Regular Season"]
+    if "score_check" in f:                       # 逐回合比分和官方對不上的比賽不算
+        f = f[f["score_check"].map(lambda v: str(v).strip().lower() not in ("false", "f", "0"))]
+    rows = []
+    for _, r in f.iterrows():
+        hp, ap = _periods(r.get("home_periods")), _periods(r.get("away_periods"))
+        if len(hp) < 4 or len(ap) < 4:           # 四節還沒齊就不算
+            continue
+        for team, opp, mine, theirs in [(r["home_abbr"], r["away_abbr"], hp, ap), (r["away_abbr"], r["home_abbr"], ap, hp)]:
+            row = {"game_id": r.get("game_id"), "game_date": r.get("game_date"), "abbreviation": team, "opp": opp}
+            for i in range(4):
+                row[f"q{i + 1}"] = mine[i] - theirs[i]          # 這一節我贏（正）或輸（負）幾分
+                row[f"tot{i + 1}"] = mine[i] + theirs[i]        # 這一節兩隊合計得幾分
+            rows.append(row)
+    G = pd.DataFrame(rows)
+    if G.empty:
+        return pd.DataFrame(), G
+    G["first3"] = G[["q1", "q2", "q3"]].sum(axis=1)
+    out = G.groupby("abbreviation").agg(
+        n=("q4", "size"), q1=("q1", "mean"), q2=("q2", "mean"), q3=("q3", "mean"), q4=("q4", "mean"),
+        first3=("first3", "mean")).reset_index()
+    out["first3_per_q"] = out["first3"] / 3                      # 前三節「每一節」平均淨勝分，才能和第四節一對一比
+    out["q4_edge"] = out["q4"] - out["first3_per_q"]             # 正數＝第四節比前面更會贏
+    return out, G
