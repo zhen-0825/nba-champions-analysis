@@ -2893,6 +2893,46 @@ if PAGE == "奪冠列車":
                     signed_cols=("第一節", "第二節", "第三節", "第四節", "第四節 − 前三節每節"), dot_col="球隊", colors=TEAM_COLORS)
                 st.caption("每一格＝這一隊這一節平均贏（＋）或輸（−）對手幾分；延長賽不算。只算有逐回合紀錄、而且比分和官方一致的例行賽。")
 
+        # ===== 23. 大領先守得住嗎（本季故事 2026-12-19）=====
+        Q23, G23 = ss.lead_holds(FL21, 15)
+        slot23 = section("23　大領先守得住嗎：領先 15 分以上，最後還贏嗎",
+                         "比賽中曾經領先 15 分以上的球隊，最後有幾成贏球？紫色＝比全聯盟平均高（守得住），灰色＝比平均低，"
+                         "灰色虛線＝全聯盟平均；長條旁寫「幾場裡贏幾場、其中只贏 5 分以內幾場」。這種比賽不到 3 場的球隊不畫。冠軍指數前 10 隊。", anchor="train23")
+        if Q23.empty:
+            st.info("本季還沒有逐回合紀錄（pbp_game_flow）。在電腦上打 python load_pbp.py --all 補齊後就會出現。")
+        else:
+            R23 = T[["abbreviation"]].head(10).merge(Q23, on="abbreviation", how="inner")
+            R23 = R23[R23["n_big"] >= 3]
+            lg23 = G23[G23["big"]]["win"].mean() if G23["big"].any() else float("nan")
+            if R23.empty:
+                st.caption("列車前 10 隊領先 15 分以上的比賽都還不到 3 場。")
+            else:
+                fig = hbar([zh(a) for a in R23["abbreviation"]], R23["hold_pct"] * 100,
+                           [ACCENT if v >= lg23 else SEASON_GREY for v in R23["hold_pct"]],
+                           [f"{v:.0%}｜{int(n)} 場贏 {int(k)} 場（只贏 5 分內 {int(c)} 場）" for v, n, k, c in zip(R23["hold_pct"], R23["n_big"], R23["won"], R23["close"])],
+                           34 * len(R23) + 50)
+                if pd.notna(lg23):
+                    fig.add_vline(x=lg23 * 100, line=dict(color=CHAMP_LINE, dash="dash", width=1.5), layer="below",
+                                  annotation_text=f"全聯盟 {lg23:.0%}", annotation_position="top")
+                fig.update_layout(margin=dict(t=36))
+                st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+            reg23 = S["tg"][S["tg"]["season_type"] == "Regular Season"]["game_id"].nunique()
+            lines, chk = sto.lead_lines(Q23, G23, zh, list(T["abbreviation"].head(10)), reg23, 15)
+            insight(lines, where=slot23, check=chk)
+            to_story("季末輪休", "train_to_rest23")
+            with st.expander("全部球隊：領先 15 分以上的戰績"):
+                A23 = Q23.sort_values(["hold_pct", "n_big"], ascending=False)
+                nice_table(pd.DataFrame({
+                    "球隊": [zh(a) for a in A23["abbreviation"]], "_key": A23["abbreviation"],
+                    "有紀錄的場數": A23["n"].astype(int),
+                    "領先 15 分以上": A23["n_big"].astype(int),
+                    "最後贏": [f"{int(k)}/{int(n)}" for k, n in zip(A23["won"], A23["n_big"])],
+                    "守住率": [f"{v:.0%}" if pd.notna(v) else "-" for v in A23["hold_pct"]],
+                    "只贏 5 分以內": A23["close"].astype(int),
+                    "領先最多卻輸（分）": [f"{int(v)}" if pd.notna(v) else "-" for v in A23["worst_blown"]]}),
+                    num_cols=("有紀錄的場數", "領先 15 分以上", "守住率", "只贏 5 分以內", "領先最多卻輸（分）"), dot_col="球隊", colors=TEAM_COLORS)
+                st.caption("「領先」＝這場比賽中任何時間最多領先的分數（不是三節打完的比分）；只算有逐回合紀錄、而且比分和官方一致的例行賽。")
+
 # ---------- 焦點人物：本季誰最值得看？（2026-11-23 改版新頁）----------
 if PAGE == "焦點人物":
     S = season_data()

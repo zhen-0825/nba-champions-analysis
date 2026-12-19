@@ -1661,3 +1661,43 @@ def quarter_margins(flow):
     out["first3_per_q"] = out["first3"] / 3                      # 前三節「每一節」平均淨勝分，才能和第四節一對一比
     out["q4_edge"] = out["q4"] - out["first3_per_q"]             # 正數＝第四節比前面更會贏
     return out, G
+
+
+# ===== 大領先守得住嗎（本季故事 2026-12-19）=====
+def lead_holds(flow, big=15):
+    """大領先守得住嗎（12/19）：每隊本季例行賽裡「這場曾經領先 big 分以上」的比賽，最後贏了幾場、只贏 5 分以內幾場、輸了幾場。
+    flow＝pbp_game_flow（home_max_lead／away_max_lead＝這場最多領先幾分）。回傳 (每隊一列的表, 每場一列的明細)。"""
+    need = ("home_max_lead", "away_max_lead", "home_pts", "away_pts", "home_abbr", "away_abbr")
+    if flow is None or flow.empty or any(c not in flow for c in need):
+        return pd.DataFrame(), pd.DataFrame()
+    f = flow.copy()
+    if "season_type" in f:
+        f = f[f["season_type"] == "Regular Season"]
+    if "score_check" in f:                       # 逐回合比分和官方對不上的比賽不算
+        f = f[f["score_check"].map(lambda v: str(v).strip().lower() not in ("false", "f", "0"))]
+    rows = []
+    for _, r in f.iterrows():
+        hp, ap = pd.to_numeric(r["home_pts"], errors="coerce"), pd.to_numeric(r["away_pts"], errors="coerce")
+        hl, al = pd.to_numeric(r["home_max_lead"], errors="coerce"), pd.to_numeric(r["away_max_lead"], errors="coerce")
+        if pd.isna(hp) or pd.isna(ap) or pd.isna(hl) or pd.isna(al) or hp == ap:
+            continue
+        for team, opp, lead, margin in [(r["home_abbr"], r["away_abbr"], hl, hp - ap), (r["away_abbr"], r["home_abbr"], al, ap - hp)]:
+            rows.append({"game_id": r.get("game_id"), "game_date": r.get("game_date"), "abbreviation": team, "opp": opp,
+                         "max_lead": int(lead), "margin": int(margin), "win": int(margin > 0)})
+    G = pd.DataFrame(rows)
+    if G.empty:
+        return pd.DataFrame(), G
+    G["big"] = G["max_lead"] >= big
+    G["close_win"] = (G["win"] == 1) & (G["margin"] <= 5)        # 贏了，但只贏 5 分以內＝差點被追上
+    G["blown"] = (G["big"]) & (G["win"] == 0)                    # 曾經領先很多卻輸球
+    B = G[G["big"]]
+    out = G.groupby("abbreviation").agg(n=("win", "size")).reset_index()
+    agg = B.groupby("abbreviation").agg(n_big=("win", "size"), won=("win", "sum"), close=("close_win", "sum"),
+                                        lost=("blown", "sum")).reset_index()
+    out = out.merge(agg, on="abbreviation", how="left")
+    for c in ("n_big", "won", "close", "lost"):
+        out[c] = out[c].fillna(0).astype(int)
+    out["hold_pct"] = out["won"] / out["n_big"].where(out["n_big"] > 0)      # 沒有大領先過的隊分母是 0，先留空白
+    bl = G[G["blown"]].groupby("abbreviation")["max_lead"].max()
+    out["worst_blown"] = out["abbreviation"].map(bl)                         # 輸球那場最多領先幾分
+    return out, G

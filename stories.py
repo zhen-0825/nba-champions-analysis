@@ -1292,3 +1292,40 @@ def quarter_lines(Q, G, zh=lambda a: a, train=None, n_games=None):
              + (f"（本季例行賽已打 {n_games} 場）" if n_games else "")
              + "，沒有紀錄的比賽不算，在電腦上打 python load_pbp.py --all 可以補齊。")
     return lines, check
+
+
+def lead_lines(Q, G, zh=lambda a: a, train=None, n_games=None, big=15):
+    """大領先守得住嗎（12/19）的發現框文字：全聯盟領先 big 分以上最後贏幾成、幾成只贏 5 分以內；誰最守得住、誰最容易被追；
+    本季最大的一場大領先輸球。Q、G＝season_stats.lead_holds 的兩個結果；train＝列車前 10 隊縮寫。回傳 (lines, check)。"""
+    if Q is None or Q.empty or G is None or G.empty:
+        return [], None
+    B = G[G["big"]]
+    if B.empty:
+        return [f"本季還沒有任何一場比賽出現 {big} 分以上的領先。"], None
+    lines = []
+    w, c, lost = int(B["win"].sum()), int(B["close_win"].sum()), int(B["blown"].sum())
+    lines.append(f"全聯盟曾經領先 {big} 分以上的 {len(B)} 隊次比賽，最後贏了 {w / len(B):.0%}；"
+                 f"其中 {c} 場（{c / len(B):.0%}）只贏 5 分以內，{lost} 場（{lost / len(B):.0%}）反而輸球。")
+    D = Q[Q["abbreviation"].isin(train)] if train is not None else Q
+    D = D[D["n_big"] >= 3]
+    if len(D):
+        lines.append(f"列車前 10 隊（領先 {big} 分以上至少 3 場的 {len(D)} 隊）合計 {int(D['n_big'].sum())} 場，"
+                     f"守住 {int(D['won'].sum())} 場（{D['won'].sum() / D['n_big'].sum():.0%}），輸掉 {int(D['lost'].sum())} 場。")
+    E = Q[Q["n_big"] >= 5].sort_values(["hold_pct", "n_big"])
+    if len(E) >= 2:
+        worst, best = E.iloc[0], E.iloc[-1]
+        lines.append(f"領先 {big} 分以上至少 5 場的球隊裡，最守得住的是{zh(best['abbreviation'])}（{int(best['won'])}/{int(best['n_big'])}），"
+                     f"最容易被追上的是{zh(worst['abbreviation'])}（{int(worst['won'])}/{int(worst['n_big'])}）。")
+    L = B[B["win"] == 0]
+    if len(L):
+        top = L.sort_values("max_lead").iloc[-1]
+        day = pd.to_datetime(top["game_date"], errors="coerce")
+        lines.append(f"本季領先最多卻輸球的一場：{zh(top['abbreviation'])}對{zh(top['opp'])}，最多領先 {int(top['max_lead'])} 分，最後輸 {abs(int(top['margin']))} 分"
+                     + (f"（{day:%m/%d}）。" if pd.notna(day) else "。"))
+    lines.append(f"讀法：長條往右＝領先 {big} 分以上的比賽最後贏的比例；紫色＝比全聯盟平均高，灰色＝比平均低，灰色虛線＝全聯盟平均。")
+    cover = G["game_id"].nunique()
+    check = (f"冠軍故事「季末輪休」：領先很多卻被追近，有時是主力提早下場、對手打替補（垃圾時間），不一定是守不住；"
+             f"歷年沒有每場的最大領先，所以這裡只能看本季。目前有 {cover} 場比賽有逐回合紀錄"
+             + (f"（本季例行賽已打 {n_games} 場）" if n_games else "")
+             + "，沒有紀錄的比賽不算，在電腦上打 python load_pbp.py --all 可以補齊。")
+    return lines, check
