@@ -1701,3 +1701,38 @@ def lead_holds(flow, big=15):
     bl = G[G["blown"]].groupby("abbreviation")["max_lead"].max()
     out["worst_blown"] = out["abbreviation"].map(bl)                         # 輸球那場最多領先幾分
     return out, G
+
+
+def prediction_hits(preds, tg):
+    """預測準不準（12/20）：每場比賽賽前預測看好的一方，最後有沒有贏？回傳 (每隊一列, 每場一列)。
+    preds＝recap_predictions（p_home＝主隊勝率）；tg＝recap_team_games（用來確認比賽已打完、誰贏）。
+    p_home 剛好 0.5 的比賽沒有「看好的一方」，不算；資料不夠時回傳兩張空表格。"""
+    if preds is None or preds.empty or tg is None or tg.empty:
+        return pd.DataFrame(), pd.DataFrame()
+    if any(c not in preds for c in ("game_id", "home_abbr", "away_abbr", "p_home")):
+        return pd.DataFrame(), pd.DataFrame()
+    p = preds.dropna(subset=["home_abbr", "away_abbr"]).copy()
+    p["p_home"] = pd.to_numeric(p["p_home"], errors="coerce")
+    p = p.dropna(subset=["p_home"]).drop_duplicates("game_id")
+    d = tg[tg["season_type"] == "Regular Season"] if "season_type" in tg else tg
+    d = d.dropna(subset=["wl"])[["game_id", "abbreviation", "wl"]]
+    home_win = d.merge(p[["game_id", "home_abbr"]], left_on=["game_id", "abbreviation"], right_on=["game_id", "home_abbr"])
+    home_win = home_win.assign(home_won=home_win["wl"] == "W")[["game_id", "home_won"]]
+    g = p.merge(home_win, on="game_id", how="inner")           # 只留已經打完的比賽
+    g = g[g["p_home"] != 0.5]
+    if g.empty:
+        return pd.DataFrame(), pd.DataFrame()
+    g["fav"] = g["home_abbr"].where(g["p_home"] > 0.5, g["away_abbr"])      # 賽前看好的一隊
+    g["dog"] = g["away_abbr"].where(g["p_home"] > 0.5, g["home_abbr"])
+    g["fav_p"] = g["p_home"].where(g["p_home"] > 0.5, 1 - g["p_home"])      # 看好的一隊的勝率（0.5～1）
+    g["hit"] = (g["p_home"] > 0.5) == g["home_won"]
+    G = g[["game_id", "game_date", "home_abbr", "away_abbr", "fav", "dog", "fav_p", "hit"]].reset_index(drop=True)
+    # 一場拆成兩列（兩隊各算一次），再算每隊相關的比賽猜中幾場
+    two = pd.concat([G.assign(abbreviation=G["home_abbr"]), G.assign(abbreviation=G["away_abbr"])])
+    two["is_fav"] = two["abbreviation"] == two["fav"]
+    two["upset_win"] = (~two["is_fav"]) & (~two["hit"])          # 不被看好卻贏了
+    two["upset_loss"] = two["is_fav"] & (~two["hit"])            # 被看好卻輸了
+    Q = two.groupby("abbreviation").agg(n=("hit", "size"), right=("hit", "sum"), upset_win=("upset_win", "sum"),
+                                        upset_loss=("upset_loss", "sum")).reset_index()
+    Q["hit_pct"] = Q["right"] / Q["n"]
+    return Q.sort_values(["hit_pct", "n"], ascending=False).reset_index(drop=True), G

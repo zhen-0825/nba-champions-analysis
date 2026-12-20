@@ -2933,6 +2933,46 @@ if PAGE == "奪冠列車":
                     num_cols=("有紀錄的場數", "領先 15 分以上", "守住率", "只贏 5 分以內", "領先最多卻輸（分）"), dot_col="球隊", colors=TEAM_COLORS)
                 st.caption("「領先」＝這場比賽中任何時間最多領先的分數（不是三節打完的比分）；只算有逐回合紀錄、而且比分和官方一致的例行賽。")
 
+        # ===== 24. 預測準不準：哪些球隊的比賽最好猜（本季故事 2026-12-20）=====
+        Q24, G24 = ss.prediction_hits(cur_predictions(S["season"]), S["tg"])
+        slot24 = section("24　預測準不準：哪些球隊的比賽最好猜",
+                         "每場比賽開打前，預測都會看好其中一隊。長條＝這隊的比賽裡，看好的一方最後真的贏了幾成。"
+                         "紫色＝比全聯盟平均好猜，灰色＝比平均難猜，灰色虛線＝全聯盟平均；長條旁寫「幾場猜中幾場」。這隊的比賽不到 5 場不畫。冠軍指數前 10 隊。",
+                         anchor="train24")
+        if Q24.empty:
+            st.info("讀不到本季的預測紀錄（recap_predictions）。請確認 Supabase 已執行 schema_predictions.sql，"
+                    "而且每天 15:30 的 daily_update.py 有跑完 save_predictions.py --backfill。")
+        else:
+            R24 = T[["abbreviation"]].head(10).merge(Q24, on="abbreviation", how="inner")
+            R24 = R24[R24["n"] >= 5]
+            lg24 = G24["hit"].mean()
+            if R24.empty:
+                st.caption("列車前 10 隊有預測紀錄、而且已打完的比賽都還不到 5 場。")
+            else:
+                fig = hbar([zh(a) for a in R24["abbreviation"]], R24["hit_pct"] * 100,
+                           [ACCENT if v >= lg24 else SEASON_GREY for v in R24["hit_pct"]],
+                           [f"{v:.0%}｜{int(n)} 場猜中 {int(k)} 場" for v, n, k in zip(R24["hit_pct"], R24["n"], R24["right"])],
+                           34 * len(R24) + 50)
+                fig.add_vline(x=lg24 * 100, line=dict(color=CHAMP_LINE, dash="dash", width=1.5), layer="below",
+                              annotation_text=f"全聯盟 {lg24:.0%}", annotation_position="top")
+                fig.update_layout(margin=dict(t=36))
+                st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+            reg24 = S["tg"][S["tg"]["season_type"] == "Regular Season"]["game_id"].nunique()
+            lines, chk = sto.pred_lines(Q24, G24, zh, list(T["abbreviation"].head(10)), reg24)
+            insight(lines, where=slot24, check=chk)
+            to_story("冠軍密碼", "train_to_code24")
+            with st.expander("全部球隊：預測猜中幾場"):
+                A24 = Q24.sort_values(["hit_pct", "n"], ascending=False)
+                nice_table(pd.DataFrame({
+                    "球隊": [zh(a) for a in A24["abbreviation"]], "_key": A24["abbreviation"],
+                    "比賽場數": A24["n"].astype(int),
+                    "猜中": [f"{int(k)}/{int(n)}" for k, n in zip(A24["right"], A24["n"])],
+                    "猜中率": [f"{v:.0%}" for v in A24["hit_pct"]],
+                    "不被看好卻贏": A24["upset_win"].astype(int),
+                    "被看好卻輸": A24["upset_loss"].astype(int)}),
+                    num_cols=("比賽場數", "猜中率", "不被看好卻贏", "被看好卻輸"), dot_col="球隊", colors=TEAM_COLORS)
+                st.caption("只算有存下預測、而且已經打完的例行賽；預測勝率剛好 50% 的比賽沒有看好的一方，不算。")
+
 # ---------- 焦點人物：本季誰最值得看？（2026-11-23 改版新頁）----------
 if PAGE == "焦點人物":
     S = season_data()

@@ -1329,3 +1329,37 @@ def lead_lines(Q, G, zh=lambda a: a, train=None, n_games=None, big=15):
              + (f"（本季例行賽已打 {n_games} 場）" if n_games else "")
              + "，沒有紀錄的比賽不算，在電腦上打 python load_pbp.py --all 可以補齊。")
     return lines, check
+
+
+def pred_lines(Q, G, zh=lambda a: a, train=None, n_games=None):
+    """預測準不準（12/20）的發現框文字：全聯盟猜中幾成、把握越高是不是越準、哪些球隊最好猜、最大的冷門。
+    Q、G＝season_stats.prediction_hits 的兩個結果；train＝列車前 10 隊縮寫。回傳 (lines, check)。"""
+    if Q is None or Q.empty or G is None or G.empty:
+        return [], None
+    lines = [f"本季已打完、有賽前預測的 {len(G)} 場比賽，預測看好的一方贏了 {G['hit'].mean():.0%}（猜中 {int(G['hit'].sum())} 場）。"]
+    hi, lo = G[G["fav_p"] >= 0.7], G[G["fav_p"] < 0.6]
+    if len(hi) >= 5 and len(lo) >= 5:
+        lines.append(f"把握很高（看好的一方勝率 70% 以上）的 {len(hi)} 場猜中 {hi['hit'].mean():.0%}；"
+                     f"五五波（60% 以下）的 {len(lo)} 場只猜中 {lo['hit'].mean():.0%}。")
+    D = Q[Q["abbreviation"].isin(train)] if train is not None else Q
+    D = D[D["n"] >= 5]
+    if len(D):
+        lines.append(f"列車前 10 隊（至少 5 場的 {len(D)} 隊）的比賽合計猜中 {D['right'].sum() / D['n'].sum():.0%}"
+                     f"（全聯盟 {G['hit'].mean():.0%}）。")
+    E = Q[Q["n"] >= 8].sort_values(["hit_pct", "n"])
+    if len(E) >= 2:
+        worst, best = E.iloc[0], E.iloc[-1]
+        lines.append(f"至少 8 場的球隊裡，比賽最好猜的是{zh(best['abbreviation'])}（{int(best['right'])}/{int(best['n'])}），"
+                     f"最難猜的是{zh(worst['abbreviation'])}（{int(worst['right'])}/{int(worst['n'])}）。")
+    L = G[~G["hit"]]
+    if len(L):
+        top = L.sort_values("fav_p").iloc[-1]
+        day = pd.to_datetime(top["game_date"], errors="coerce")
+        lines.append(f"本季最大的冷門：賽前看好{zh(top['fav'])}（勝率 {top['fav_p']:.0%}），結果{zh(top['dog'])}贏了"
+                     + (f"（{day:%m/%d}）。" if pd.notna(day) else "。"))
+    lines.append("讀法：長條往右＝這隊的比賽，賽前預測看好的一方最後贏的比例；紫色＝比全聯盟平均好猜，灰色＝比平均難猜，灰色虛線＝全聯盟平均。")
+    check = ("冠軍故事「冠軍密碼」：冠軍最一致的特徵是淨效率（實力）。實力差距大的比賽通常比較好猜，所以列車前面的球隊可能比較準；"
+             "但每隊只有十幾二十場，一兩個冷門就差很多，只能當早期參考。預測包含比賽前存下的與事後回推的（回推的預測沒有真正「事前」的優勢）"
+             + (f"；本季例行賽已打 {n_games} 場。" if n_games else "。"))
+    return lines, check
+
