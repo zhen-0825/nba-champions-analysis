@@ -1363,3 +1363,34 @@ def pred_lines(Q, G, zh=lambda a: a, train=None, n_games=None):
              + (f"；本季例行賽已打 {n_games} 場。" if n_games else "。"))
     return lines, check
 
+
+
+def start_lines(Q, G, zh=lambda a: a, train=None, n_games=None, big=10):
+    """第一節起跑（12/21）的發現框文字：全聯盟第一節領先最後贏幾成、領先 big 分以上又贏幾成、誰最常先跑、誰慢熱還能贏。
+    Q、G＝season_stats.fast_starts 的兩個結果；train＝列車前 10 隊縮寫。回傳 (lines, check)。"""
+    if Q is None or Q.empty or G is None or G.empty:
+        return [], None
+    A = G[G["ahead"]]
+    if A.empty:
+        return ["目前有紀錄的比賽裡，還沒有任何一隊第一節打完領先。"], None
+    lines = [f"全聯盟第一節打完領先的球隊，最後贏了 {A['win'].mean():.0%}（{len(A)} 場裡贏 {int(A['win'].sum())} 場）。"]
+    B = G[G["big"]]
+    if len(B):
+        lines.append(f"第一節就領先 {big} 分以上的 {len(B)} 場，最後贏了 {B['win'].mean():.0%}。")
+    D = Q[Q["abbreviation"].isin(train)] if train is not None else Q
+    D = D[D["n"] >= 5]
+    if len(D) >= 2:
+        fast = D.sort_values(["ahead_pct", "n_ahead"]).iloc[-1]
+        lines.append(f"列車前 10 隊裡最常先跑的是{zh(fast['abbreviation'])}："
+                     f"{int(fast['n'])} 場有 {int(fast['n_ahead'])} 場第一節領先，其中贏 {int(fast['ahead_w'])} 場。")
+        slow = D.sort_values(["behind_w", "n_behind"]).iloc[-1]
+        if slow["behind_w"] > 0:
+            lines.append(f"慢熱也能贏最多的是{zh(slow['abbreviation'])}：第一節落後 {int(slow['n_behind'])} 場，追回贏了 {int(slow['behind_w'])} 場。")
+    lines.append("讀法：長條越長＝越常在第一節打完時領先；紫色＝比全聯盟平均常領先，灰色＝比平均少，灰色虛線＝全聯盟平均。"
+                 "長條旁寫「領先幾場、其中贏幾場」。")
+    cover = G["game_id"].nunique()
+    check = ("冠軍故事「冠軍密碼」：冠軍最一致的是淨效率，也就是整場都贏，不是只靠開頭；歷年資料沒有逐節得分，所以這裡只能看本季。"
+             f"目前有 {cover} 場比賽有逐回合紀錄"
+             + (f"（本季例行賽已打 {n_games} 場）" if n_games else "")
+             + "，沒有紀錄的比賽不算，在電腦上打 python load_pbp.py --all 可以補齊。")
+    return lines, check

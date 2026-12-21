@@ -2973,6 +2973,47 @@ if PAGE == "奪冠列車":
                     num_cols=("比賽場數", "猜中率", "不被看好卻贏", "被看好卻輸"), dot_col="球隊", colors=TEAM_COLORS)
                 st.caption("只算有存下預測、而且已經打完的例行賽；預測勝率剛好 50% 的比賽沒有看好的一方，不算。")
 
+        # ===== 25. 第一節起跑：第一節就領先，最後贏幾成（本季故事 2026-12-21）=====
+        Q25, G25 = ss.fast_starts(FL21, 10)
+        slot25 = section("25　第一節起跑：誰最常先跑，先跑的最後贏了嗎",
+                         "第一節打完就領先的比賽佔幾成？長條越長＝越常先跑。紫色＝比全聯盟平均常領先，灰色＝比平均少，"
+                         "灰色虛線＝全聯盟平均；長條旁寫「第一節領先幾場、其中最後贏幾場」。這隊有紀錄的比賽不到 5 場不畫。冠軍指數前 10 隊。",
+                         anchor="train25")
+        if Q25.empty:
+            st.info("本季還沒有逐回合紀錄（pbp_game_flow）。在電腦上打 python load_pbp.py --all 補齊後就會出現。")
+        else:
+            R25 = T[["abbreviation"]].head(10).merge(Q25, on="abbreviation", how="inner")
+            R25 = R25[R25["n"] >= 5]
+            lg25 = G25["ahead"].mean()
+            if R25.empty:
+                st.caption("列車前 10 隊有逐節紀錄的比賽都還不到 5 場。")
+            else:
+                fig = hbar([zh(a) for a in R25["abbreviation"]], R25["ahead_pct"] * 100,
+                           [ACCENT if v >= lg25 else SEASON_GREY for v in R25["ahead_pct"]],
+                           [f"{v:.0%}｜領先 {int(n)} 場贏 {int(k)} 場" for v, n, k in zip(R25["ahead_pct"], R25["n_ahead"], R25["ahead_w"])],
+                           34 * len(R25) + 50)
+                fig.add_vline(x=lg25 * 100, line=dict(color=CHAMP_LINE, dash="dash", width=1.5), layer="below",
+                              annotation_text=f"全聯盟 {lg25:.0%}", annotation_position="top")
+                fig.update_layout(margin=dict(t=36))
+                st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+            reg25 = S["tg"][S["tg"]["season_type"] == "Regular Season"]["game_id"].nunique()
+            lines, chk = sto.start_lines(Q25, G25, zh, list(T["abbreviation"].head(10)), reg25, 10)
+            insight(lines, where=slot25, check=chk)
+            to_story("冠軍密碼", "train_to_code25")
+            with st.expander("全部球隊：第一節領先、落後之後的戰績"):
+                A25 = Q25.sort_values(["ahead_pct", "n_ahead"], ascending=False)
+                nice_table(pd.DataFrame({
+                    "球隊": [zh(a) for a in A25["abbreviation"]], "_key": A25["abbreviation"],
+                    "有紀錄的場數": A25["n"].astype(int),
+                    "第一節領先場數": A25["n_ahead"].astype(int),
+                    "領先後贏": [f"{int(k)}/{int(n)}" for k, n in zip(A25["ahead_w"], A25["n_ahead"])],
+                    "第一節落後場數": A25["n_behind"].astype(int),
+                    "落後後贏": [f"{int(k)}/{int(n)}" for k, n in zip(A25["behind_w"], A25["n_behind"])],
+                    "第一節平均淨勝分": [f"{v:+.1f}" for v in A25["q1"]]}),
+                    num_cols=("有紀錄的場數", "第一節領先場數", "第一節落後場數", "第一節平均淨勝分"),
+                    signed_cols=("第一節平均淨勝分",), dot_col="球隊", colors=TEAM_COLORS)
+                st.caption("第一節平手的比賽不算領先也不算落後；最後輸贏含延長賽。只算有逐回合紀錄、而且比分和官方一致的例行賽。")
+
 # ---------- 焦點人物：本季誰最值得看？（2026-11-23 改版新頁）----------
 if PAGE == "焦點人物":
     S = season_data()

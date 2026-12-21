@@ -1736,3 +1736,38 @@ def prediction_hits(preds, tg):
                                         upset_loss=("upset_loss", "sum")).reset_index()
     Q["hit_pct"] = Q["right"] / Q["n"]
     return Q.sort_values(["hit_pct", "n"], ascending=False).reset_index(drop=True), G
+
+
+# ===== 第一節起跑：第一節就領先，最後贏幾成（本季故事 2026-12-21）=====
+def fast_starts(flow, big=10):
+    """第一節起跑（12/21）：每隊本季例行賽第一節打完領先幾場、領先的那些場最後贏幾場。
+    flow＝pbp_game_flow（一場一列，home_periods／away_periods＝每節得分）。回傳 (每隊一列的表, 每場兩列的明細)。"""
+    if flow is None or flow.empty or "home_periods" not in flow or "away_periods" not in flow:
+        return pd.DataFrame(), pd.DataFrame()
+    f = flow.copy()
+    if "season_type" in f:
+        f = f[f["season_type"] == "Regular Season"]
+    if "score_check" in f:                       # 逐回合比分和官方對不上的比賽不算
+        f = f[f["score_check"].map(lambda v: str(v).strip().lower() not in ("false", "f", "0"))]
+    rows = []
+    for _, r in f.iterrows():
+        hp, ap = _periods(r.get("home_periods")), _periods(r.get("away_periods"))
+        if len(hp) < 4 or len(ap) < 4 or sum(hp) == sum(ap):     # 四節沒齊、或分不出輸贏就不算
+            continue
+        for team, opp, mine, theirs in [(r["home_abbr"], r["away_abbr"], hp, ap), (r["away_abbr"], r["home_abbr"], ap, hp)]:
+            rows.append({"game_id": r.get("game_id"), "game_date": r.get("game_date"), "abbreviation": team,
+                         "opp": opp, "lead1": mine[0] - theirs[0], "win": int(sum(mine) > sum(theirs))})
+    G = pd.DataFrame(rows)
+    if G.empty:
+        return pd.DataFrame(), G
+    G["ahead"] = G["lead1"] > 0                  # 第一節打完領先（平手不算領先）
+    G["behind"] = G["lead1"] < 0
+    G["big"] = G["lead1"] >= big                 # 第一節就領先很多
+    G["ahead_win"] = (G["ahead"] & (G["win"] == 1)).astype(int)
+    G["behind_win"] = (G["behind"] & (G["win"] == 1)).astype(int)
+    out = G.groupby("abbreviation").agg(
+        n=("win", "size"), n_ahead=("ahead", "sum"), ahead_w=("ahead_win", "sum"),
+        n_behind=("behind", "sum"), behind_w=("behind_win", "sum"), q1=("lead1", "mean")).reset_index()
+    out["ahead_pct"] = out["n_ahead"] / out["n"]                                   # 幾成的比賽第一節領先
+    out["hold_pct"] = out["ahead_w"] / out["n_ahead"].where(out["n_ahead"] > 0)    # 領先之後贏幾成
+    return out, G
