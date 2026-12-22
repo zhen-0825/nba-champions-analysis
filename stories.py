@@ -1212,3 +1212,83 @@ def rebound_lines(R, R10, CR, side, hist=None, zh=lambda a: a):
     lines.append("讀法：長條往右＝比聯盟平均搶得多；紫色＝排名追上歷屆冠軍的中位數。"
                  "防守籃板率和進攻籃板率是同一顆球的兩面：我們的防守籃板，就是對手沒搶到的進攻籃板。")
     return lines, chk
+
+def comeback_lines(Q, G, CS, zh=lambda a: a, train=None, n_games=None):
+    """三節打完（12/17）的發現框文字：全聯盟三節領先的一方贏幾成、落後幾分還追得回來；列車前 10 隊誰最會逆轉、誰最守不住；
+    再和歷屆冠軍季後賽「系列賽中途落後過」比。Q、G＝season_stats.third_quarter_turns 的兩個結果；
+    CS＝season_stats.champ_series_behind 的結果；train＝列車前 10 隊的縮寫。回傳 (lines, check)。"""
+    if Q is None or Q.empty or G is None or G.empty:
+        return [], None
+    lines = []
+    a = G[G["ahead"]]
+    if len(a):
+        lines.append(f"全聯盟三節打完領先的一方，最後贏了 {a['win'].mean():.0%}（{len(a)} 場）。")
+    b = G[G["behind"]].copy()
+    if len(b):
+        b["d"] = -b["lead3"]
+        parts = []
+        for lo, hi, name in [(1, 5, "1～5 分"), (6, 10, "6～10 分"), (11, 999, "11 分以上")]:
+            x = b[(b["d"] >= lo) & (b["d"] <= hi)]
+            if len(x):
+                parts.append(f"落後 {name}還有 {x['win'].mean():.0%} 追回來")
+        if parts:
+            lines.append("三節打完" + "、".join(parts) + "。")
+    D = Q[Q["abbreviation"].isin(train)] if train is not None else Q
+    cb = D[D["n_behind"] >= 3].sort_values(["comeback_pct", "cw"], ascending=False)
+    hd = D[D["n_ahead"] >= 3].sort_values(["hold_pct", "n_ahead"], ascending=[True, False])
+    if len(cb):
+        r = cb.iloc[0]
+        lines.append(f"列車前 10 隊最會逆轉的是{zh(r['abbreviation'])}：三節落後 {int(r['n_behind'])} 場，"
+                     f"追回 {int(r['cw'])} 場（{r['comeback_pct']:.0%}）。")
+    if len(hd) and hd.iloc[0]["blown"] > 0:
+        r = hd.iloc[0]
+        lines.append(f"最守不住的是{zh(r['abbreviation'])}：三節領先 {int(r['n_ahead'])} 場，"
+                     f"被逆轉 {int(r['blown'])} 場。")
+    big = G[G["comeback"]].sort_values("lead3")
+    if len(big):
+        r = big.iloc[0]
+        day = pd.to_datetime(r["game_date"], errors="coerce")
+        lines.append(f"本季第四節最大的逆轉：{zh(r['abbreviation'])}三節打完落後 {int(-r['lead3'])} 分，"
+                     f"最後贏了{zh(r['opp'])}" + (f"（{day:%m/%d}）。" if pd.notna(day) else "。"))
+    cover = G["game_id"].nunique()
+    check = (f"目前有 {cover} 場比賽有逐回合紀錄" + (f"（本季例行賽已打 {n_games} 場）" if n_games else "") + "；"
+             "沒有紀錄的比賽不算，在電腦上打 python load_pbp.py --all 可以補齊。")
+    if CS is not None and len(CS):
+        k, n = int(CS["behind"].sum()), len(CS)
+        check = (f"歷屆 {CS['season'].nunique()} 位冠軍在季後賽贏下的 {n} 個系列賽裡，有 {k} 個（{k / n:.0%}）中途落後過、"
+                 "最後還是晉級——冠軍不是從不落後，而是落後也追得回來（冠軍故事「季後賽輪次」）。"
+                 "歷年沒有逐回合紀錄，所以這裡比的是系列賽、不是單場的第四節。" + check)
+    return lines, check
+
+
+def quarter_lines(Q, G, zh=lambda a: a, train=None, n_games=None):
+    """第四節淨勝分（12/18）的發現框文字：全聯盟哪一節得分最多；列車前 10 隊第四節和前三節比；誰最會收尾、誰最容易在第四節掉棒；
+    本季第四節單節贏最多的一場。Q、G＝season_stats.quarter_margins 的兩個結果；train＝列車前 10 隊縮寫。回傳 (lines, check)。"""
+    if Q is None or Q.empty or G is None or G.empty:
+        return [], None
+    lines = []
+    tot = [G[f"tot{i}"].mean() for i in (1, 2, 3, 4)]
+    hi = max(range(4), key=lambda i: tot[i])
+    lines.append("全聯盟一節兩隊合計平均得分：" + "、".join(f"第 {i + 1} 節 {v:.1f}" for i, v in enumerate(tot))
+                 + f"——得分最多的是第 {hi + 1} 節。")
+    D = Q[Q["abbreviation"].isin(train)] if train is not None else Q
+    if len(D):
+        up = D[D["q4_edge"] > 0]
+        lines.append(f"列車前 10 隊平均每場靠第四節淨勝 {D['q4'].mean():+.1f} 分（前三節合計 {D['first3'].mean():+.1f}）；"
+                     f"有 {len(up)} 隊第四節比前三節每一節更會贏" + (f"：{'、'.join(zh(a) for a in up['abbreviation'])}。" if len(up) else "。"))
+    E = Q[Q["n"] >= 8]
+    if len(E) >= 2:
+        best, worst = E.sort_values("q4").iloc[-1], E.sort_values("q4").iloc[0]
+        lines.append(f"全聯盟最會收尾的是{zh(best['abbreviation'])}：第四節平均贏對手 {best['q4']:+.1f} 分；"
+                     f"最容易在第四節掉棒的是{zh(worst['abbreviation'])}（{worst['q4']:+.1f} 分）。")
+    big = G.sort_values("q4").iloc[-1]
+    day = pd.to_datetime(big["game_date"], errors="coerce")
+    lines.append(f"本季第四節單節贏最多的一場：{zh(big['abbreviation'])}對{zh(big['opp'])}，這一節贏了 {int(big['q4'])} 分"
+                 + (f"（{day:%m/%d}）。" if pd.notna(day) else "。"))
+    lines.append("讀法：長條往右＝第四節平均贏對手；紫色＝第四節比前三節每一節更會贏（收尾型），灰色＝前面贏得比較多。")
+    cover = G["game_id"].nunique()
+    check = (f"冠軍故事「冠軍密碼」：冠軍最一致的特徵是淨效率高，也就是整場平常就贏很多分，不是只靠最後一節。"
+             f"歷年沒有逐節得分，所以這裡只能看本季；目前有 {cover} 場比賽有逐回合紀錄"
+             + (f"（本季例行賽已打 {n_games} 場）" if n_games else "")
+             + "，沒有紀錄的比賽不算，在電腦上打 python load_pbp.py --all 可以補齊。")
+    return lines, check
