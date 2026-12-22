@@ -1394,3 +1394,37 @@ def start_lines(Q, G, zh=lambda a: a, train=None, n_games=None, big=10):
              + (f"（本季例行賽已打 {n_games} 場）" if n_games else "")
              + "，沒有紀錄的比賽不算，在電腦上打 python load_pbp.py --all 可以補齊。")
     return lines, check
+
+
+# ===== 12/22 新增：第四節的功勞（複製下面全部，貼在你的 stories.py 最後面）=====
+def q4_source_lines(Q, G, lg, zh=lambda a: a, train=None, n_games=None):
+    """第四節的功勞（12/22）的發現框文字：列車前 10 隊第四節贏球，主要是多得分還是少失分；全聯盟第四節守得最好、攻得最好的是誰。
+    Q、G、lg＝season_stats.q4_sources 的三個結果；train＝列車前 10 隊縮寫。回傳 (lines, check)。"""
+    if Q is None or Q.empty or G is None or G.empty or lg is None:
+        return [], None
+    sg = lambda v: f"{round(float(v), 1) + 0.0:+.1f}"      # 避免出現「-0.0」
+    lines = []
+    D = Q[Q["abbreviation"].isin(train)] if train is not None else Q
+    D = D[D["n"] >= 5]
+    if len(D) >= 2:
+        pos = D[D["q4"] > 0]
+        by_def = pos[pos["def_edge"] > pos["off_edge"]]
+        lines.append(f"列車前 10 隊裡有 {len(pos)} 隊第四節平均贏對手；其中 {len(by_def)} 隊主要靠守備（對手少得分），"
+                     f"{len(pos) - len(by_def)} 隊主要靠進攻（自己多得分）。")
+        best = D.sort_values("q4").iloc[-1]
+        lines.append(f"列車前 10 隊第四節贏最多的是{zh(best['abbreviation'])}：平均贏 {sg(best['q4'])} 分，"
+                     f"其中進攻 {sg(best['off_edge'])}（自己得 {best['q4_for']:.1f} 分）、守備 {sg(best['def_edge'])}（對手只得 {best['q4_against']:.1f} 分）。")
+    E = Q[Q["n"] >= 8]
+    if len(E) >= 2:
+        d, o = E.sort_values("def_edge").iloc[-1], E.sort_values("off_edge").iloc[-1]
+        lines.append(f"全聯盟第四節守得最好的是{zh(d['abbreviation'])}：對手第四節平均只得 {d['q4_against']:.1f} 分，比全聯盟平均（{lg:.1f}）少 {d['def_edge']:.1f}；"
+                     f"攻得最好的是{zh(o['abbreviation'])}：第四節平均得 {o['q4_for']:.1f} 分，多 {o['off_edge']:.1f}。")
+    lines.append("讀法：每條長條＝這一隊第四節平均贏（右）或輸（左）對手幾分，分成兩段：紫色＝自己第四節得分比全聯盟平均多（進攻），"
+                 "灰色＝對手第四節得分比全聯盟平均少（守備）；兩段加起來就是第四節淨勝分。")
+    cover = G["game_id"].nunique()
+    check = ("冠軍故事「防守端」：看歷屆冠軍的防守強在哪一項；這裡只把第四節拆成「得分」和「失分」兩半，歷年資料沒有逐節得分，所以只能看本季，不能直接說冠軍是靠哪一半。"
+             "第四節的分數也受比分影響（領先的隊會放慢、落後的隊會犯規追分），所以只當參考。"
+             f"目前有 {cover} 場比賽有逐回合紀錄"
+             + (f"（本季例行賽已打 {n_games} 場）" if n_games else "")
+             + "，沒有紀錄的比賽不算，在電腦上打 python load_pbp.py --all 可以補齊。")
+    return lines, check

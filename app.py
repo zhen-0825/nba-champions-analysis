@@ -3014,6 +3014,61 @@ if PAGE == "奪冠列車":
                     signed_cols=("第一節平均淨勝分",), dot_col="球隊", colors=TEAM_COLORS)
                 st.caption("第一節平手的比賽不算領先也不算落後；最後輸贏含延長賽。只算有逐回合紀錄、而且比分和官方一致的例行賽。")
 
+        # ===== 26. 第四節的功勞：多得分，還是少失分（本季故事 2026-12-22）=====
+        Q26, G26, lg26 = ss.q4_sources(FL21)
+        sg26 = lambda v: f"{round(float(v), 1) + 0.0:+.1f}"      # 四捨五入後再加正負號，避免出現「-0.0」
+        slot26 = section("26　第四節的功勞：靠多得分，還是靠讓對手少得分",
+                         "第 22 節看誰第四節贏最多，這一節拆成兩半：紫色＝自己第四節得分比全聯盟平均多（進攻），"
+                         "灰色＝對手第四節得分比全聯盟平均少（守備），兩段加起來＝第四節淨勝分。這隊有紀錄的比賽不到 5 場不畫。冠軍指數前 10 隊。",
+                         anchor="train26")
+        if Q26.empty:
+            st.info("本季還沒有逐回合紀錄（pbp_game_flow）。在電腦上打 python load_pbp.py --all 補齊後就會出現。")
+        else:
+            R26 = T[["abbreviation"]].head(10).merge(Q26, on="abbreviation", how="inner")
+            R26 = R26[R26["n"] >= 5].sort_values("q4", ascending=False)
+            if R26.empty:
+                st.caption("列車前 10 隊有逐節紀錄的比賽都還不到 5 場。")
+            else:
+                names26 = [zh(a) for a in R26["abbreviation"]]
+                fig = go.Figure()
+                fig.add_trace(go.Bar(y=names26, x=R26["off_edge"], orientation="h", name="進攻：自己第四節得分比平均多",
+                                     marker_color=ACCENT, hoverinfo="skip"))
+                fig.add_trace(go.Bar(y=names26, x=R26["def_edge"], orientation="h", name="守備：對手第四節得分比平均少",
+                                     marker_color=SEASON_GREY, hoverinfo="skip"))
+                right26 = [max(o, 0) + max(d, 0) for o, d in zip(R26["off_edge"], R26["def_edge"])]
+                left26 = [min(o, 0) + min(d, 0) for o, d in zip(R26["off_edge"], R26["def_edge"])]
+                fig.add_trace(go.Scatter(
+                    y=names26, x=right26, mode="text", textposition="middle right", showlegend=False, hoverinfo="skip",
+                    text=[f" 第四節 {sg26(q)}｜進攻 {sg26(o)}、守備 {sg26(d)}（{int(n)} 場）"
+                          for q, o, d, n in zip(R26["q4"], R26["off_edge"], R26["def_edge"], R26["n"])]))
+                fig.update_layout(barmode="relative")
+                fig.update_yaxes(autorange="reversed", tickfont=dict(size=13, color=INK))
+                fig.update_xaxes(showticklabels=False)
+                fig.add_vline(x=0, line=dict(color=MUTED, width=1))
+                fig = style(fig, 34 * len(R26) + 70)
+                fig.update_layout(margin=dict(l=8, r=24, t=8, b=8))
+                lo26, hi26 = min(left26 + [0]), max(right26 + [0])
+                span26 = max(hi26 - lo26, 1.0)
+                fig.update_xaxes(range=[lo26 - span26 * 0.1, hi26 + span26 * 2.6])   # 右邊多留空間給長條旁的字
+                st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+            reg26 = S["tg"][S["tg"]["season_type"] == "Regular Season"]["game_id"].nunique()
+            lines, chk = sto.q4_source_lines(Q26, G26, lg26, zh, list(T["abbreviation"].head(10)), reg26)
+            insight(lines, where=slot26, check=chk)
+            to_story("防守端", "train_to_def26")
+            with st.expander("全部球隊：第四節得分、失分和全聯盟平均差多少"):
+                A26 = Q26.sort_values("q4", ascending=False)
+                nice_table(pd.DataFrame({
+                    "球隊": [zh(a) for a in A26["abbreviation"]], "_key": A26["abbreviation"],
+                    "有紀錄的場數": A26["n"].astype(int),
+                    "第四節得分": [f"{v:.1f}" for v in A26["q4_for"]],
+                    "第四節失分": [f"{v:.1f}" for v in A26["q4_against"]],
+                    "進攻（比平均多）": [sg26(v) for v in A26["off_edge"]],
+                    "守備（比平均少）": [sg26(v) for v in A26["def_edge"]],
+                    "第四節淨勝分": [sg26(v) for v in A26["q4"]]}),
+                    num_cols=("有紀錄的場數", "第四節得分", "第四節失分", "進攻（比平均多）", "守備（比平均少）", "第四節淨勝分"),
+                    signed_cols=("進攻（比平均多）", "守備（比平均少）", "第四節淨勝分"), dot_col="球隊", colors=TEAM_COLORS)
+                st.caption(f"全聯盟第四節每隊平均得 {lg26:.1f} 分；「守備」＝全聯盟平均 − 對手得分，所以正數＝守得好。延長賽不算，只算有逐回合紀錄、而且比分和官方一致的例行賽。")
+
 # ---------- 焦點人物：本季誰最值得看？（2026-11-23 改版新頁）----------
 if PAGE == "焦點人物":
     S = season_data()

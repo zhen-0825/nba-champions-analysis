@@ -1771,3 +1771,36 @@ def fast_starts(flow, big=10):
     out["ahead_pct"] = out["n_ahead"] / out["n"]                                   # 幾成的比賽第一節領先
     out["hold_pct"] = out["ahead_w"] / out["n_ahead"].where(out["n_ahead"] > 0)    # 領先之後贏幾成
     return out, G
+
+
+# ===== 第四節的功勞（本季故事 2026-12-22）=====
+def q4_sources(flow):
+    """第四節的功勞（12/22）：把每隊「第四節平均淨勝分」拆成兩半——第四節得分比全聯盟平均多幾分（進攻），
+    和第四節失分比全聯盟平均少幾分（守備）；兩半加起來剛好等於第四節淨勝分。
+    flow＝pbp_game_flow（一場一列，home_periods／away_periods＝每節得分）。回傳 (每隊一列的表, 每場兩列的明細, 全聯盟第四節每隊平均得分)；延長賽不算。"""
+    empty = pd.DataFrame()
+    if flow is None or flow.empty or "home_periods" not in flow or "away_periods" not in flow:
+        return empty, empty, None
+    f = flow.copy()
+    if "season_type" in f:
+        f = f[f["season_type"] == "Regular Season"]
+    if "score_check" in f:                       # 逐回合比分和官方對不上的比賽不算
+        f = f[f["score_check"].map(lambda v: str(v).strip().lower() not in ("false", "f", "0"))]
+    rows = []
+    for _, r in f.iterrows():
+        hp, ap = _periods(r.get("home_periods")), _periods(r.get("away_periods"))
+        if len(hp) < 4 or len(ap) < 4:           # 四節還沒齊就不算
+            continue
+        for team, opp, mine, theirs in [(r["home_abbr"], r["away_abbr"], hp, ap), (r["away_abbr"], r["home_abbr"], ap, hp)]:
+            rows.append({"game_id": r.get("game_id"), "game_date": r.get("game_date"), "abbreviation": team, "opp": opp,
+                         "q4_for": mine[3], "q4_against": theirs[3]})
+    G = pd.DataFrame(rows)
+    if G.empty:
+        return empty, G, None
+    lg = float(G["q4_for"].mean())               # 每場每隊第四節平均得分；一場拆兩列，所以得分和失分的全聯盟平均一樣
+    G["q4"] = G["q4_for"] - G["q4_against"]
+    out = G.groupby("abbreviation").agg(
+        n=("q4", "size"), q4_for=("q4_for", "mean"), q4_against=("q4_against", "mean"), q4=("q4", "mean")).reset_index()
+    out["off_edge"] = out["q4_for"] - lg         # 正數＝第四節得分比平均多
+    out["def_edge"] = lg - out["q4_against"]     # 正數＝第四節失分比平均少
+    return out, G, lg
