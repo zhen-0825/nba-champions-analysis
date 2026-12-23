@@ -1428,3 +1428,50 @@ def q4_source_lines(Q, G, lg, zh=lambda a: a, train=None, n_games=None):
              + (f"（本季例行賽已打 {n_games} 場）" if n_games else "")
              + "，沒有紀錄的比賽不算，在電腦上打 python load_pbp.py --all 可以補齊。")
     return lines, check
+
+
+# ===== 12/23 新增：客場之旅（複製下面全部，貼在你的 stories.py 最後面）=====
+def road_trip_lines(by_n, teams, CH, zh=lambda a: a, train=None, n_games=None):
+    """客場之旅（12/23）的發現框文字：全聯盟客場連戰第 3 場以後比前兩場更難贏嗎、列車前 10 隊誰撐得住、本季最長的一趟。
+    by_n、teams＝season_stats.road_trips 的兩個結果；CH＝champ_road_trips（可以是空表）。回傳 (lines, check)。"""
+    if by_n is None or by_n.empty or teams is None or teams.empty:
+        return [], None
+    pct = lambda v: "—" if pd.isna(v) else f"{v * 100:.0f}%"      # 沒有資料時寫「—」，不要出現 nan%
+    e_g, e_w = int(by_n[by_n["bin"] <= 2]["g"].sum()), int(by_n[by_n["bin"] <= 2]["w"].sum())
+    l_g, l_w = int(by_n[by_n["bin"] >= 3]["g"].sum()), int(by_n[by_n["bin"] >= 3]["w"].sum())
+    lines = []
+    if e_g and l_g:
+        diff = (l_w / l_g - e_w / e_g) * 100
+        if l_g < 40:
+            tail = "第 3 場以後的場數還不多，差距先別當真。"
+        elif diff <= -3:
+            tail = f"客隊越打越吃力（少 {abs(diff):.0f} 個百分點）。"
+        elif diff >= 3:
+            tail = f"沒有越打越累，反而多 {diff:.0f} 個百分點。"
+        else:
+            tail = "差不多，看不出越打越累。"
+        lines.append(f"全聯盟客場連戰的前兩場，客隊贏 {pct(e_w / e_g)}（{e_g} 場）；第 3 場以後贏 {pct(l_w / l_g)}（{l_g} 場）。{tail}")
+    D = teams[teams["abbreviation"].isin(train)] if train is not None else teams
+    D = D[D["late_g"] >= 2]
+    if len(D) >= 2:
+        hi = D.sort_values(["late_pct", "late_g"]).iloc[-1]
+        lo = D.sort_values(["late_pct", "late_g"], ascending=[True, False]).iloc[0]
+        lines.append(f"列車前 10 隊裡，客場連戰第 3 場以後撐得最好的是{zh(hi['abbreviation'])}（{int(hi['late_w'])} 勝 {int(hi['late_g'] - hi['late_w'])} 敗）；"
+                     f"最吃力的是{zh(lo['abbreviation'])}（{int(lo['late_w'])} 勝 {int(lo['late_g'] - lo['late_w'])} 敗）。")
+    lg = teams.sort_values(["longest", "long_w"]).iloc[-1]
+    lines.append(f"本季最長的一趟客場之旅是{zh(lg['abbreviation'])}的連續 {int(lg['longest'])} 場客場，戰績 "
+                 f"{int(lg['long_w'])} 勝 {int(lg['longest'] - lg['long_w'])} 敗。")
+    lines.append("讀法：灰點＝客場連戰前兩場的勝率，紫點＝第 3 場以後的勝率（空心點＝場數少於 5，只能參考）；"
+                 "紫點在灰點左邊，代表這隊連續在外面打到後面比較吃力。")
+    check = "冠軍故事「主場與客場」：歷屆冠軍的客場勝率；這裡把客場比賽再依「連續打到第幾場」拆開，歷屆冠軍的對照需要 team_games、games、champions 三張表，目前讀不到。"
+    if CH is not None and len(CH) and CH["late_g"].sum() > 0 and CH["early_g"].sum() > 0:
+        eg, lgm = CH["early_g"].sum(), CH["late_g"].sum()
+        ep = CH["early_w"].sum() / eg if eg else float("nan")
+        lp = CH["late_w"].sum() / lgm if lgm else float("nan")
+        check = (f"冠軍故事「主場與客場」：看歷屆冠軍的客場勝率。這裡把 {len(CH)} 位冠軍奪冠季的客場比賽合起來，"
+                 f"客場連戰前兩場贏 {pct(ep)}、第 3 場以後贏 {pct(lp)}（每季平均 {lgm / len(CH):.0f} 場）；"
+                 f"本季全聯盟是 {pct(e_w / e_g) if e_g else '—'}、{pct(l_w / l_g) if l_g else '—'}，但冠軍本來就比較強，不能直接拿來比，"
+                 "要看的是「冠軍有沒有因為連續客場而掉下來」。"
+                 "這裡沒有扣掉對手強弱、背靠背，也沒有算時區和飛行距離（資料庫沒有）"
+                 + (f"；本季例行賽已打 {n_games} 場。" if n_games else "。"))
+    return lines, check

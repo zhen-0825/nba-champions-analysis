@@ -3069,6 +3069,53 @@ if PAGE == "奪冠列車":
                     signed_cols=("進攻（比平均多）", "守備（比平均少）", "第四節淨勝分"), dot_col="球隊", colors=TEAM_COLORS)
                 st.caption(f"全聯盟第四節每隊平均得 {lg26:.1f} 分；「守備」＝全聯盟平均 − 對手得分，所以正數＝守得好。延長賽不算，只算有逐回合紀錄、而且比分和官方一致的例行賽。")
 
+        # ===== 27. 客場之旅：連續在外面打，打到第幾場會累（本季故事 2026-12-23）=====
+        BN27, TM27 = ss.road_trips(S["tg"])
+        slot27 = section("27　客場之旅：連續在外面打，打到第幾場會累",
+                         "客場之旅＝連續幾場都在對手主場打、中間沒有回家。上面的長條看全聯盟：客場連戰的第 1、2、3、4 場以後，客隊各贏幾成；"
+                         "下面的啞鈴看列車前 10 隊：灰點＝前兩場勝率，紫點＝第 3 場以後勝率（空心點＝場數少於 5，只能參考）。冠軍指數前 10 隊。",
+                         anchor="train27")
+        if BN27.empty:
+            st.info("本季還沒有已打完的客場比賽（recap_team_games 的 is_home、wl），每天 15:30 更新後就會出現。")
+        else:
+            lbl27 = {1: "第 1 場", 2: "第 2 場", 3: "第 3 場", 4: "第 4 場以後"}
+            fig = hbar([lbl27[int(b)] for b in BN27["bin"]], BN27["pct"] * 100,
+                       [ACCENT if b >= 3 else SEASON_GREY for b in BN27["bin"]],
+                       [f"{p:.0%}｜{int(w)} 勝 {int(g - w)} 敗" for p, w, g in zip(BN27["pct"], BN27["w"], BN27["g"])],
+                       44 * len(BN27) + 40)
+            st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+            D27 = T[["abbreviation"]].head(10).merge(TM27, on="abbreviation", how="inner")
+            D27 = D27[D27["late_g"] >= 2].sort_values("late_pct")
+            if len(D27) >= 2:
+                st.caption("列車前 10 隊：客場連戰前兩場 vs 第 3 場以後；括號＝第 3 場以後的勝-敗（只列第 3 場以後打過 2 場以上的隊）")
+                fig = dumbbell([f"{zh(a)}（{int(w)}-{int(g - w)}）" for a, w, g in zip(D27["abbreviation"], D27["late_w"], D27["late_g"])],
+                               list(D27["early_pct"] * 100), list(D27["late_pct"] * 100), "前兩場", "第 3 場以後",
+                               34 * len(D27) + 70, unit="%", hollow=list(D27["late_g"] < 5))
+                st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+            try:
+                c_ids27 = tuple(sorted(pd.to_numeric(champs["team_id"], errors="coerce").dropna().astype(int).unique()))
+                CH27 = ss.champ_road_trips(load_team_games_all(c_ids27), champs)
+            except Exception:
+                CH27 = pd.DataFrame()
+            reg27 = S["tg"][S["tg"]["season_type"] == "Regular Season"]["game_id"].nunique()
+            lines, chk = sto.road_trip_lines(BN27, TM27, CH27, zh, list(T["abbreviation"].head(10)), reg27)
+            insight(lines, where=slot27, check=chk)
+            to_story("主場與客場", "train_to_home27")
+            with st.expander("全部球隊：客場之旅的戰績"):
+                A27 = TM27.sort_values(["longest", "road_w"], ascending=False)
+                fmt27 = lambda w, g: f"{int(w)}-{int(g - w)}" if g else "—"
+                nice_table(pd.DataFrame({
+                    "球隊": [zh(a) for a in A27["abbreviation"]], "_key": A27["abbreviation"],
+                    "客場場數": A27["road_g"].astype(int),
+                    "客場戰績": [fmt27(w, g) for w, g in zip(A27["road_w"], A27["road_g"])],
+                    "客場之旅趟數": A27["trips"].astype(int),
+                    "最長一趟（場）": A27["longest"].astype(int),
+                    "最長一趟贏": A27["long_w"].astype(int),
+                    "前兩場": [fmt27(w, g) for w, g in zip(A27["early_w"], A27["early_g"])],
+                    "第 3 場以後": [fmt27(w, g) for w, g in zip(A27["late_w"], A27["late_g"])]}),
+                    num_cols=("客場場數", "客場之旅趟數", "最長一趟（場）", "最長一趟贏"), dot_col="球隊", colors=TEAM_COLORS)
+                st.caption("只算已打完的例行賽；連續客場中間只要回主場打一場，就算新的一趟。前兩場、第 3 場以後的戰績是「勝-敗」。")
+
 # ---------- 焦點人物：本季誰最值得看？（2026-11-23 改版新頁）----------
 if PAGE == "焦點人物":
     S = season_data()
