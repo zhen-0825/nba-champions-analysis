@@ -1883,3 +1883,82 @@ def champ_road_trips(tgh, champs):
     out["early_pct"] = out["early_w"] / out["early_g"].where(out["early_g"] > 0)
     out["late_pct"] = out["late_w"] / out["late_g"].where(out["late_g"] > 0)
     return out.sort_values("season").reset_index(drop=True)
+
+
+# ===== 12/24 新增：主場連戰 =====
+def _home_stand_rows(d, keys):
+    """主場連戰（12/24）的底層：把每隊的主場比賽分成「一段一段」，標出這是這一段的第幾場、這一段共幾場。
+    d＝已經排好日期、有 home（True/False）和 win（1/0）兩欄；keys＝用哪幾欄分隊（本季是縮寫，歷屆冠軍是球季＋縮寫）。
+    做法和客場之旅相反：同一隊依日期往下數，每打一場客場，「段數」就加 1；主場比賽連在一起（中間沒有客場）就是同一段。"""
+    d = d.copy()
+    d["stand"] = (~d["home"]).astype(int).groupby([d[k] for k in keys]).cumsum()
+    r = d[d["home"]].copy()
+    r["stand_game"] = r.groupby(keys + ["stand"]).cumcount() + 1
+    r["stand_len"] = r.groupby(keys + ["stand"])["stand_game"].transform("max")
+    return r
+
+
+def home_stands(tg):
+    """主場連戰（12/24）：連續在家打，打到第幾場主場優勢會變小？
+    回傳 (by_n, teams)：by_n＝全聯盟「這一段的第 1、2、3、4 場以後」主隊各贏幾場；teams＝每隊前兩場、第 3 場以後、最長一段的戰績。
+    只看已打完的例行賽；延期補賽照實際比賽日期排。"""
+    if tg is None or tg.empty or "is_home" not in tg or "wl" not in tg or "abbreviation" not in tg:
+        return pd.DataFrame(), pd.DataFrame()
+    d = tg[tg["season_type"] == "Regular Season"] if "season_type" in tg else tg
+    d = d.dropna(subset=["wl"]).copy()
+    if d.empty:
+        return pd.DataFrame(), pd.DataFrame()
+    d["home"] = _home_flag(d["is_home"])
+    d["win"] = (d["wl"] == "W").astype(int)
+    d = d.sort_values(["abbreviation"] + [c for c in ("game_date", "game_id") if c in d])
+    r = _home_stand_rows(d, ["abbreviation"])
+    if r.empty:
+        return pd.DataFrame(), pd.DataFrame()
+    r["bin"] = r["stand_game"].clip(upper=4)
+    by_n = r.groupby("bin")["win"].agg(w="sum", g="size").reset_index()
+    by_n["pct"] = by_n["w"] / by_n["g"]
+    rows = []
+    for abbr, x in r.groupby("abbreviation"):
+        early, late = x[x["stand_game"] <= 2], x[x["stand_game"] >= 3]
+        stands = x.groupby("stand").agg(n=("stand_game", "max"), w=("win", "sum"))
+        best = stands.sort_values(["n", "w"]).iloc[-1]                # 最長的一段（一樣長就取贏得多的）
+        rows.append({"abbreviation": abbr, "home_g": len(x), "home_w": int(x["win"].sum()),
+                     "early_g": len(early), "early_w": int(early["win"].sum()),
+                     "late_g": len(late), "late_w": int(late["win"].sum()),
+                     "stands": len(stands), "longest": int(best["n"]), "long_w": int(best["w"])})
+    teams = pd.DataFrame(rows)
+    teams["early_pct"] = teams["early_w"] / teams["early_g"].where(teams["early_g"] > 0)
+    teams["late_pct"] = teams["late_w"] / teams["late_g"].where(teams["late_g"] > 0)
+    return by_n, teams
+
+
+def champ_home_stands(tgh, champs):
+    """歷屆冠軍奪冠那一季例行賽：主場連戰「前兩場」和「第 3 場以後」各贏幾成。
+    tgh＝team_games 加上 games 的日期與球季；整季場數不到 40 的球季（資料不完整）不算。"""
+    if tgh is None or tgh.empty or champs is None or champs.empty or "is_home" not in tgh:
+        return pd.DataFrame()
+    d = tgh[tgh["season_type"] == "Regular Season"].dropna(subset=["wl"]).copy()
+    d["team_id"] = pd.to_numeric(d["team_id"], errors="coerce")
+    c = champs[["season", "team_id", "abbreviation"]].copy()
+    c["team_id"] = pd.to_numeric(c["team_id"], errors="coerce")
+    d = d.merge(c, on=["season", "team_id"])
+    if d.empty:
+        return pd.DataFrame()
+    d["home"] = _home_flag(d["is_home"])
+    d["win"] = (d["wl"] == "W").astype(int)
+    d = d.sort_values(["season", "abbreviation", "game_date", "game_id"])
+    full = d.groupby(["season", "abbreviation"])["win"].size()
+    r = _home_stand_rows(d, ["season", "abbreviation"])
+    rows = []
+    for (season, abbr), x in r.groupby(["season", "abbreviation"]):
+        if full.get((season, abbr), 0) < 40:
+            continue
+        e, l = x[x["stand_game"] <= 2], x[x["stand_game"] >= 3]
+        rows.append({"season": season, "abbreviation": abbr, "early_g": len(e), "early_w": int(e["win"].sum()),
+                     "late_g": len(l), "late_w": int(l["win"].sum())})
+    out = pd.DataFrame(rows)
+    if out.empty:
+        return out
+    out["early_pct"] = out["early_w"] / out["early_g"].where(out["early_g"] > 0)
+    out["late_pct"] = out["late_w"] / out["late_g"].where(out["late_g"] > 0)
+    return out.sort_values("season").reset_index(drop=True)
