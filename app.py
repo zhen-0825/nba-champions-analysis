@@ -3163,6 +3163,42 @@ if PAGE == "奪冠列車":
                     num_cols=("主場場數", "主場連戰段數", "最長一段（場）", "最長一段贏"), dot_col="球隊", colors=TEAM_COLORS)
                 st.caption("只算已打完的例行賽；連續主場中間只要出門打一場客場，就算新的一段。前兩場、第 3 場以後的戰績是「勝-敗」。")
 
+        # ===== 29. 高比分 vs 低比分：對轟的比賽，誰比較會贏（本季故事 2026-12-25）=====
+        INFO29, TM29 = ss.score_split(S["tg"])
+        slot29 = section("29　高比分 vs 低比分：對轟的比賽，誰比較會贏",
+                         "把本季每場比賽依「兩隊合計得分」切成高比分、低比分兩半（中間值是全聯盟的中位數）。"
+                         "灰點＝低比分比賽的勝率，紫點＝高比分比賽的勝率（空心點＝其中一邊少於 5 場，只能參考）。冠軍指數前 10 隊。",
+                         anchor="train29")
+        if not INFO29 or TM29.empty:
+            st.info("本季還沒有已打完的比賽比分（recap_team_games 的 pts、opp_pts），每天 15:30 更新後就會出現。")
+        else:
+            D29 = T[["abbreviation"]].head(10).merge(TM29, on="abbreviation", how="inner")
+            D29 = D29[(D29["high_g"] >= 3) & (D29["low_g"] >= 3)].sort_values("gap")
+            if len(D29) >= 2:
+                st.caption("列車前 10 隊：低比分 vs 高比分的勝率；括號＝（高比分勝-敗｜低比分勝-敗），依「高比分比低比分多贏幾個百分點」由小到大排")
+                fig = dumbbell([f"{zh(a)}（{int(hw)}-{int(hg - hw)}｜{int(lw)}-{int(lg - lw)}）"
+                                for a, hw, hg, lw, lg in zip(D29["abbreviation"], D29["high_w"], D29["high_g"], D29["low_w"], D29["low_g"])],
+                               list(D29["low_pct"] * 100), list(D29["high_pct"] * 100), "低比分", "高比分",
+                               34 * len(D29) + 70, unit="%", hollow=list((D29["high_g"] < 5) | (D29["low_g"] < 5)))
+                st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+            else:
+                st.caption("列車前 10 隊裡，高比分、低比分各打過 3 場以上的球隊還不到 2 隊，圖先不畫；打滿幾場後就會出現。")
+            reg29 = S["tg"][S["tg"]["season_type"] == "Regular Season"]["game_id"].nunique()
+            lines, chk = sto.score_split_lines(INFO29, TM29, zh, list(T["abbreviation"].head(10)), reg29)
+            insight(lines, where=slot29, check=chk)
+            to_story("節奏與勝率", "train_to_pace29")
+            with st.expander("全部球隊：高比分、低比分的戰績"):
+                A29 = TM29.sort_values("avg_total", ascending=False)
+                fmt29 = lambda w, g: f"{int(w)}-{int(g - w)}" if g else "—"
+                nice_table(pd.DataFrame({
+                    "球隊": [zh(a) for a in A29["abbreviation"]], "_key": A29["abbreviation"],
+                    "場均合計得分": [f"{v:.1f}" for v in A29["avg_total"]],
+                    "合計得分第幾": A29["rk_total"].astype(int),
+                    "高比分戰績": [fmt29(w, g) for w, g in zip(A29["high_w"], A29["high_g"])],
+                    "低比分戰績": [fmt29(w, g) for w, g in zip(A29["low_w"], A29["low_g"])]}),
+                    num_cols=("場均合計得分", "合計得分第幾"), dot_col="球隊", colors=TEAM_COLORS)
+                st.caption("只算已打完的例行賽；高比分＝兩隊合計得分比全聯盟中位數多，低比分＝比中位數少，剛好等於中位數的比賽不算。戰績是「勝-敗」。")
+
 # ---------- 焦點人物：本季誰最值得看？（2026-11-23 改版新頁）----------
 if PAGE == "焦點人物":
     S = season_data()

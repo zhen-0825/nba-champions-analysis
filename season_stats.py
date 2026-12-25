@@ -1962,3 +1962,38 @@ def champ_home_stands(tgh, champs):
     out["early_pct"] = out["early_w"] / out["early_g"].where(out["early_g"] > 0)
     out["late_pct"] = out["late_w"] / out["late_g"].where(out["late_g"] > 0)
     return out.sort_values("season").reset_index(drop=True)
+
+
+def score_split(tg):
+    """高比分 vs 低比分（12/25）：把本季每場比賽依「兩隊合計得分」切成高比分、低比分兩半，看每隊在哪一半比較會贏。
+    回傳 (info, teams)：info＝{"cut": 合計得分的中位數, "games": 比賽場數}；teams＝每隊兩種比賽的戰績、場均合計得分。
+    只看已打完的例行賽；合計剛好等於中位數的比賽不分到任何一邊。"""
+    need = {"abbreviation", "game_id", "wl", "pts", "opp_pts"}
+    if tg is None or tg.empty or not need.issubset(tg.columns):
+        return {}, pd.DataFrame()
+    d = tg[tg["season_type"] == "Regular Season"] if "season_type" in tg else tg
+    d = d.dropna(subset=["wl", "pts", "opp_pts"]).copy()
+    for c in ["pts", "opp_pts"]:
+        d[c] = pd.to_numeric(d[c], errors="coerce")
+    d = d.dropna(subset=["pts", "opp_pts"])
+    if d.empty:
+        return {}, pd.DataFrame()
+    d["total"] = d["pts"] + d["opp_pts"]
+    cut = float(d.drop_duplicates("game_id")["total"].median())      # 一場比賽有兩列（兩隊），先去重再取中位數
+    info = {"cut": cut, "games": int(d["game_id"].nunique())}
+    d["win"] = (d["wl"] == "W").astype(int)
+    avg = d.groupby("abbreviation")["total"].agg(g="size", avg_total="mean")
+    x = d[d["total"] != cut].copy()
+    x["high"] = x["total"] > cut
+    rows = []
+    for abbr, a in avg.iterrows():
+        t = x[x["abbreviation"] == abbr]
+        h, l = t[t["high"]], t[~t["high"]]
+        rows.append({"abbreviation": abbr, "g": int(a["g"]), "avg_total": float(a["avg_total"]),
+                     "high_g": len(h), "high_w": int(h["win"].sum()), "low_g": len(l), "low_w": int(l["win"].sum())})
+    teams = pd.DataFrame(rows)
+    teams["high_pct"] = teams["high_w"] / teams["high_g"].where(teams["high_g"] > 0)
+    teams["low_pct"] = teams["low_w"] / teams["low_g"].where(teams["low_g"] > 0)
+    teams["gap"] = teams["high_pct"] - teams["low_pct"]              # 正＝高比分的比賽比較會贏
+    teams["rk_total"] = teams["avg_total"].rank(ascending=False, method="min")   # 1＝比賽最常打成高比分
+    return info, teams

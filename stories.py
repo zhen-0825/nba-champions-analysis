@@ -1522,3 +1522,34 @@ def home_stand_lines(by_n, teams, CH, zh=lambda a: a, train=None, n_games=None):
                  "這裡沒有扣掉對手強弱、背靠背，連續在家打的段數很少，隊與隊的差別只能當參考"
                  + (f"；本季例行賽已打 {n_games} 場。" if n_games else "。"))
     return lines, check
+
+
+def score_split_lines(info, teams, zh=lambda a: a, train=None, n_games=None):
+    """高比分 vs 低比分（12/25）的發現框文字：高低比分怎麼切、列車前 10 隊誰在高比分比較會贏、誰在低比分比較會贏、比賽最常打成高比分的是誰。
+    info、teams＝season_stats.score_split 的兩個結果。回傳 (lines, check)。"""
+    if not info or teams is None or teams.empty:
+        return [], None
+    pct = lambda v: "—" if pd.isna(v) else f"{v * 100:.0f}%"
+    cut = info["cut"]
+    lines = [f"本季例行賽已打完 {info['games']} 場，兩隊合計得分的中位數是 {cut:.0f} 分："
+             f"合計比 {cut:.0f} 分多的算「高比分」，比 {cut:.0f} 分少的算「低比分」（剛好 {cut:.0f} 分的不算）。"]
+    D = teams[teams["abbreviation"].isin(train)] if train is not None else teams
+    D = D[(D["high_g"] >= 3) & (D["low_g"] >= 3)]
+    if len(D) >= 2:
+        hi = D.sort_values(["gap", "high_g"]).iloc[-1]
+        lo = D.sort_values(["gap", "low_g"], ascending=[True, False]).iloc[0]
+        lines.append(f"列車前 10 隊裡，高比分的比賽比低比分的更會贏的是{zh(hi['abbreviation'])}"
+                     f"（高比分 {pct(hi['high_pct'])}、低比分 {pct(hi['low_pct'])}）；"
+                     f"低比分的比賽比高比分的更會贏的是{zh(lo['abbreviation'])}"
+                     f"（低比分 {pct(lo['low_pct'])}、高比分 {pct(lo['high_pct'])}）。")
+    top = teams.sort_values("avg_total").iloc[-1]
+    low = teams.sort_values("avg_total").iloc[0]
+    lines.append(f"比賽最常打成高比分的是{zh(top['abbreviation'])}（場均合計 {top['avg_total']:.0f} 分）；"
+                 f"最常打成低比分的是{zh(low['abbreviation'])}（場均合計 {low['avg_total']:.0f} 分）。")
+    lines.append("讀法：灰點＝低比分比賽的勝率，紫點＝高比分比賽的勝率（空心點＝其中一邊少於 5 場，只能參考）；"
+                 "紫點在灰點右邊，代表這隊在對轟的比賽比較會贏，在左邊代表在膠著的比賽比較會贏。")
+    check = ("冠軍故事「節奏與勝率」：那一頁問「打得快的隊比較會贏嗎」，看的是整季的節奏（每 48 分鐘回合數）。"
+             "歷年資料只有整季合計得分、沒有每一場的比分，所以不能直接比冠軍在高比分、低比分比賽的勝率。"
+             "這裡的「合計得分」同時受節奏快慢、命中率高低影響，不等於節奏；每隊每一邊只有十幾場，隊與隊的差別只能當參考"
+             + (f"；本季例行賽已打 {n_games} 場。" if n_games else "。"))
+    return lines, check
