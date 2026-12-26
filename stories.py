@@ -1553,3 +1553,39 @@ def score_split_lines(info, teams, zh=lambda a: a, train=None, n_games=None):
              "這裡的「合計得分」同時受節奏快慢、命中率高低影響，不等於節奏；每隊每一邊只有十幾場，隊與隊的差別只能當參考"
              + (f"；本季例行賽已打 {n_games} 場。" if n_games else "。"))
     return lines, check
+
+
+# ===== 12/26 新增：三分球對決（奪冠列車第 30 節）=====
+
+def three_duel_lines(info, teams, champ, zh=lambda a: a, train=None, n_games=None):
+    """三分球對決（12/26）的發現框文字：全聯盟贏三分對決時勝率多少、列車前 10 隊誰輸了三分對決還最會贏、誰最常贏三分對決、歷屆冠軍的三分差排第幾。
+    info、teams＝season_stats.three_duel；champ＝season_stats.champ_three_margin。回傳 (lines, check)。"""
+    if not info or teams is None or teams.empty:
+        return [], None
+    pct = lambda w, g: "—" if not g else f"{w / g * 100:.0f}%"
+    lines = [f"本季例行賽已打完 {info['games']} 場，三分球投進數比對手多的那一隊，勝率是 <b>{pct(info['won_w'], info['won_g'])}</b>"
+             f"（{info['won_w']} 勝 {info['won_g'] - info['won_w']} 敗）；比對手少的那一隊只有 <b>{pct(info['lost_w'], info['lost_g'])}</b>"
+             f"（投進數一樣的 {info['tie_g'] // 2} 場不算）。"]
+    D = teams[teams["abbreviation"].isin(train)] if train is not None else teams
+    D = D[D["lost_g"] >= 3]
+    if len(D) >= 1:
+        b = D.sort_values(["lost_pct", "lost_g"]).iloc[-1]
+        lines.append(f"列車前 10 隊裡，三分球輸給對手時最會贏的是{zh(b['abbreviation'])}"
+                     f"（輸三分對決 {int(b['lost_g'])} 場贏 {int(b['lost_w'])} 場）；代表這隊不是只靠三分球贏球。")
+    top = teams.sort_values("avg_diff").iloc[-1]
+    lines.append(f"每場三分球投進數比對手多最多的是{zh(top['abbreviation'])}（平均多 {top['avg_diff']:+.1f} 顆），"
+                 f"最少的是{zh(teams.sort_values('avg_diff').iloc[0]['abbreviation'])}"
+                 f"（平均 {teams['avg_diff'].min():+.1f} 顆）。")
+    lines.append("讀法：灰點＝輸了三分球對決（投進數比對手少）時的勝率，紫點＝贏了對決時的勝率；"
+                 "兩點離得越遠，代表這隊越靠三分球決定勝負（空心點＝其中一邊少於 5 場，只能參考）。")
+    chk = ("冠軍故事「冠軍密碼」：")
+    if champ is not None and len(champ):
+        n5 = int((champ["rk"] <= 5).sum())
+        chk += (f"{len(champ)} 位歷屆冠軍奪冠那季，每場三分球投進數比對手多的數字在同一季排名中位數是第 {champ['rk'].median():.0f} 名，"
+                f"其中 {n5} 位排進前 5。")
+    else:
+        chk += "歷年資料暫時讀不到（league_team_seasons 的 fg3m、opp_fg3m），先只看本季。"
+    chk += ("但歷年只有整季合計、沒有每一場，所以不能直接比冠軍「贏三分對決」的場次勝率。"
+            "三分球多投進也可能是領先後對手追分、出手量大的結果，這裡只描述，不能說三分球造成勝利；每隊每一邊只有十幾場，隊與隊的差別只能當參考"
+            + (f"；本季例行賽已打 {n_games} 場。" if n_games else "。"))
+    return lines, chk

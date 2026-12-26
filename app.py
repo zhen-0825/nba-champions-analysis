@@ -3199,6 +3199,53 @@ if PAGE == "奪冠列車":
                     num_cols=("場均合計得分", "合計得分第幾"), dot_col="球隊", colors=TEAM_COLORS)
                 st.caption("只算已打完的例行賽；高比分＝兩隊合計得分比全聯盟中位數多，低比分＝比中位數少，剛好等於中位數的比賽不算。戰績是「勝-敗」。")
 
+        # ===== 30. 三分球對決：誰投進的三分球比對手多，贏幾成（本季故事 2026-12-26）=====
+        INFO30, TM30 = ss.three_duel(S["tg"])
+        slot30 = section("30　三分球對決：誰投進的三分球比對手多，贏幾成",
+                         "每場比賽比「誰投進的三分球比較多」。上面的長條看全聯盟：贏了三分球對決的那一隊、輸了對決的那一隊，各贏幾成；"
+                         "下面的啞鈴看列車前 10 隊：灰點＝輸了對決時的勝率，紫點＝贏了對決時的勝率（空心點＝其中一邊少於 5 場，只能參考）。冠軍指數前 10 隊。",
+                         anchor="train30")
+        if not INFO30 or TM30.empty or not (INFO30["won_g"] and INFO30["lost_g"]):
+            st.info("本季還沒有已打完的三分球資料（recap_team_games 的 fg3m），每天 15:30 更新後就會出現。")
+        else:
+            fig = hbar(["贏了三分球對決的隊", "輸了三分球對決的隊"],
+                       [INFO30["won_w"] / INFO30["won_g"] * 100, INFO30["lost_w"] / INFO30["lost_g"] * 100],
+                       [ACCENT, SEASON_GREY],
+                       [f"{INFO30['won_w'] / INFO30['won_g']:.0%}｜{INFO30['won_w']} 勝 {INFO30['won_g'] - INFO30['won_w']} 敗",
+                        f"{INFO30['lost_w'] / INFO30['lost_g']:.0%}｜{INFO30['lost_w']} 勝 {INFO30['lost_g'] - INFO30['lost_w']} 敗"],
+                       44 * 2 + 40)
+            st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+            D30 = T[["abbreviation"]].head(10).merge(TM30, on="abbreviation", how="inner")
+            D30 = D30[(D30["won_g"] >= 3) & (D30["lost_g"] >= 3)].sort_values("lost_pct")
+            if len(D30) >= 2:
+                st.caption("列車前 10 隊：輸了三分球對決 vs 贏了三分球對決的勝率；括號＝（贏對決勝-敗｜輸對決勝-敗），依「輸了對決時的勝率」由小到大排")
+                fig = dumbbell([f"{zh(a)}（{int(ww)}-{int(wg - ww)}｜{int(lw)}-{int(lg - lw)}）"
+                                for a, ww, wg, lw, lg in zip(D30["abbreviation"], D30["won_w"], D30["won_g"], D30["lost_w"], D30["lost_g"])],
+                               list(D30["lost_pct"] * 100), list(D30["won_pct"] * 100), "輸了對決", "贏了對決",
+                               34 * len(D30) + 70, unit="%", hollow=list((D30["won_g"] < 5) | (D30["lost_g"] < 5)))
+                st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+            else:
+                st.caption("列車前 10 隊裡，贏、輸三分球對決各打過 3 場以上的球隊還不到 2 隊，圖先不畫；打滿幾場後就會出現。")
+            try:
+                CH30 = ss.champ_three_margin(league, champs)
+            except Exception:
+                CH30 = pd.DataFrame()
+            reg30 = S["tg"][S["tg"]["season_type"] == "Regular Season"]["game_id"].nunique()
+            lines, chk = sto.three_duel_lines(INFO30, TM30, CH30, zh, list(T["abbreviation"].head(10)), reg30)
+            insight(lines, where=slot30, check=chk)
+            to_story("冠軍密碼", "train_to_code30")
+            with st.expander("全部球隊：三分球對決的戰績"):
+                A30 = TM30.sort_values("avg_diff", ascending=False)
+                fmt30 = lambda w, g: f"{int(w)}-{int(g - w)}" if g else "—"
+                nice_table(pd.DataFrame({
+                    "球隊": [zh(a) for a in A30["abbreviation"]], "_key": A30["abbreviation"],
+                    "每場三分多投進": [f"{v:+.1f}" for v in A30["avg_diff"]],
+                    "第幾": A30["rk_diff"].astype(int),
+                    "贏對決的戰績": [fmt30(w, g) for w, g in zip(A30["won_w"], A30["won_g"])],
+                    "輸對決的戰績": [fmt30(w, g) for w, g in zip(A30["lost_w"], A30["lost_g"])]}),
+                    num_cols=("每場三分多投進", "第幾"), dot_col="球隊", colors=TEAM_COLORS)
+                st.caption("只算已打完的例行賽；贏對決＝這場三分球投進數比對手多，輸對決＝比對手少，一樣多的比賽不算。戰績是「勝-敗」。")
+
 # ---------- 焦點人物：本季誰最值得看？（2026-11-23 改版新頁）----------
 if PAGE == "焦點人物":
     S = season_data()

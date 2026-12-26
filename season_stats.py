@@ -1997,3 +1997,58 @@ def score_split(tg):
     teams["gap"] = teams["high_pct"] - teams["low_pct"]              # 正＝高比分的比賽比較會贏
     teams["rk_total"] = teams["avg_total"].rank(ascending=False, method="min")   # 1＝比賽最常打成高比分
     return info, teams
+
+
+# ===== 12/26 新增：三分球對決（奪冠列車第 30 節）=====
+
+def three_duel(tg):
+    """三分球對決（12/26）：每場比賽比「誰投進的三分球比較多」，看每隊贏了三分球對決時勝率多少、輸了對決時勝率多少。
+    同一個 game_id 的另一隊＝對手；只看已打完的例行賽；三分球投進數一樣多的比賽不分邊。
+    回傳 (info, teams)：info＝全聯盟「贏對決／輸對決」的場數與勝率；teams＝每隊一列。"""
+    need = {"game_id", "abbreviation", "wl", "fg3m"}
+    if tg is None or tg.empty or not need.issubset(tg.columns):
+        return {}, pd.DataFrame()
+    d = tg[tg["season_type"] == "Regular Season"] if "season_type" in tg else tg
+    d = d.dropna(subset=["wl", "fg3m"])[["game_id", "abbreviation", "wl", "fg3m"]].copy()
+    d["fg3m"] = pd.to_numeric(d["fg3m"], errors="coerce")
+    d = d.dropna(subset=["fg3m"])
+    opp = d[["game_id", "abbreviation", "fg3m"]].rename(columns={"abbreviation": "opp", "fg3m": "o_fg3m"})
+    m = d.merge(opp, on="game_id")
+    m = m[m["abbreviation"] != m["opp"]].copy()               # 丟掉「自己配自己」，剩下的就是對手
+    if m.empty:
+        return {}, pd.DataFrame()
+    m["win"] = (m["wl"] == "W").astype(int)
+    m["diff"] = m["fg3m"] - m["o_fg3m"]                        # 正數＝這場自己投進比對手多
+    won, lost = m[m["diff"] > 0], m[m["diff"] < 0]
+    info = {"games": int(m["game_id"].nunique()), "won_g": len(won), "won_w": int(won["win"].sum()),
+            "lost_g": len(lost), "lost_w": int(lost["win"].sum()), "tie_g": int((m["diff"] == 0).sum())}
+    rows = []
+    for abbr, t in m.groupby("abbreviation"):
+        a, b = t[t["diff"] > 0], t[t["diff"] < 0]
+        rows.append({"abbreviation": abbr, "g": len(t), "w": int(t["win"].sum()), "avg_diff": float(t["diff"].mean()),
+                     "won_g": len(a), "won_w": int(a["win"].sum()), "lost_g": len(b), "lost_w": int(b["win"].sum())})
+    teams = pd.DataFrame(rows)
+    teams["won_pct"] = teams["won_w"] / teams["won_g"].where(teams["won_g"] > 0)
+    teams["lost_pct"] = teams["lost_w"] / teams["lost_g"].where(teams["lost_g"] > 0)
+    teams["rk_diff"] = teams["avg_diff"].rank(ascending=False, method="min")   # 1＝每場三分投進比對手多最多
+    return info, teams
+
+
+def champ_three_margin(league, champs):
+    """歷屆冠軍奪冠那一季（例行賽）：每場三分球投進數比對手多幾顆，在同一季 30 隊裡排第幾（1＝最多）。一位冠軍一列。"""
+    need = ["season", "season_type", "team_id", "fg3m", "opp_fg3m", "gp"]
+    if league is None or league.empty or champs is None or champs.empty or not set(need) <= set(league.columns):
+        return pd.DataFrame()
+    d = league[league["season_type"] == "Regular Season"][need].copy()
+    for c in need[2:]:
+        d[c] = pd.to_numeric(d[c], errors="coerce")
+    d = d.dropna()
+    d = d[d["gp"] > 0]
+    d["margin"] = (d["fg3m"] - d["opp_fg3m"]) / d["gp"]
+    by = d.groupby("season")
+    d["n_teams"] = by["team_id"].transform("size")
+    d["rk"] = by["margin"].rank(ascending=False, method="min")
+    c = champs[["season", "team_id", "abbreviation"]].copy()
+    c["team_id"] = pd.to_numeric(c["team_id"], errors="coerce")
+    out = d[d["n_teams"] >= 20].merge(c, on=["season", "team_id"])
+    return out[["season", "abbreviation", "margin", "rk", "n_teams"]].sort_values("season").reset_index(drop=True)
