@@ -1546,3 +1546,509 @@ def champ_loss_drop(wl, champs):
         z = (w[c] - l_[c]) / w[f"sd_{c}"].where(w[f"sd_{c}"] > 0) * (1 if up else -1)
         out[n] = z.dropna().median()
     return pd.Series(out).dropna(), int(len(w.index.intersection(l_.index)))
+
+# ===== 三節打完：落後還贏得回來嗎（本季故事 2026-12-17）=====
+def _periods(s):
+    """把「28,30,25,27」這種每節得分的文字換成數字串列；讀不懂就回傳空串列。"""
+    try:
+        return [int(float(x)) for x in str(s).split(",") if x.strip() != ""]
+    except ValueError:
+        return []
+
+
+def third_quarter_turns(flow):
+    """三節打完（12/17）：每隊本季例行賽三節打完落後幾場、最後逆轉贏了幾場；三節打完領先幾場、最後被逆轉輸了幾場。
+    flow＝pbp_game_flow（一場一列，home_periods／away_periods＝每節得分）。回傳 (每隊一列的表, 每場兩列的明細)。"""
+    if flow is None or flow.empty or "home_periods" not in flow:
+        return pd.DataFrame(), pd.DataFrame()
+    f = flow.copy()
+    if "season_type" in f:
+        f = f[f["season_type"] == "Regular Season"]
+    if "score_check" in f:                       # 逐回合比分和官方對不上的比賽不算
+        f = f[f["score_check"].map(lambda v: str(v).strip().lower() not in ("false", "f", "0"))]
+    rows = []
+    for _, r in f.iterrows():
+        hp, ap = _periods(r.get("home_periods")), _periods(r.get("away_periods"))
+        if len(hp) < 4 or len(ap) < 4:           # 四節還沒齊（資料不完整）就不算
+            continue
+        h3, a3 = sum(hp[:3]), sum(ap[:3])        # 三節打完的比分
+        hf, af = sum(hp), sum(ap)                # 最後比分（含延長賽）
+        if hf == af:
+            continue
+        for team, opp, lead, win, home in [(r["home_abbr"], r["away_abbr"], h3 - a3, hf > af, True),
+                                           (r["away_abbr"], r["home_abbr"], a3 - h3, af > hf, False)]:
+            rows.append({"game_id": r.get("game_id"), "game_date": r.get("game_date"), "abbreviation": team,
+                         "opp": opp, "lead3": lead, "win": int(win), "home": home})
+    G = pd.DataFrame(rows)
+    if G.empty:
+        return pd.DataFrame(), G
+    G["behind"] = G["lead3"] < 0
+    G["ahead"] = G["lead3"] > 0
+    G["comeback"] = G["behind"] & (G["win"] == 1)     # 三節落後、最後贏了
+    G["blown"] = G["ahead"] & (G["win"] == 0)         # 三節領先、最後輸了
+    out = G.groupby("abbreviation").agg(
+        n=("win", "size"), n_behind=("behind", "sum"), cw=("comeback", "sum"),
+        n_ahead=("ahead", "sum"), blown=("blown", "sum")).reset_index()
+    out["comeback_pct"] = out["cw"] / out["n_behind"].where(out["n_behind"] > 0)
+    out["hold_pct"] = (out["n_ahead"] - out["blown"]) / out["n_ahead"].where(out["n_ahead"] > 0)
+    big = G[G["comeback"]].groupby("abbreviation")["lead3"].min().mul(-1)    # 逆轉過最多落後幾分
+    out["big_cb"] = out["abbreviation"].map(big)
+    return out, G
+
+
+def comeback_by_deficit(G):
+    """全聯盟：三節打完落後 1～5 分、6～10 分、超過 10 分，最後逆轉的比例（每一場只看落後的那一隊）。"""
+    if G is None or G.empty:
+        return pd.DataFrame()
+    b = G[G["behind"]].copy()
+    b["grp"] = pd.cut(-b["lead3"], [0, 5, 10, 999], labels=["落後 1～5 分", "落後 6～10 分", "落後超過 10 分"])
+    return b.groupby("grp", observed=False)["win"].agg(["size", "mean"]).reset_index()
+
+
+def champ_series_behind(tgh, champs):
+    """歷屆冠軍季後賽的每一個系列賽（12/17）：中途有沒有落後過（例如 0 比 1、1 比 2）。
+    tgh＝team_games 加上 games 的日期與球季（和 champ_home_road 同一份）。回傳一個系列賽一列。"""
+    if tgh is None or tgh.empty or champs is None or champs.empty or "matchup" not in tgh:
+        return pd.DataFrame()
+    d = tgh[tgh["season_type"] == "Playoffs"].copy()
+    d["team_id"] = pd.to_numeric(d["team_id"], errors="coerce")
+    c = champs[["season", "team_id", "abbreviation"]].copy()
+    c["team_id"] = pd.to_numeric(c["team_id"], errors="coerce")
+    d = d.merge(c, on=["season", "team_id"]).dropna(subset=["game_date"])
+    if d.empty:
+        return pd.DataFrame()
+    d = d.sort_values(["season", "game_date"])
+    d["opp"] = d["matchup"].astype(str).str.split().str[-1]
+    d["win"] = (d["wl"] == "W").astype(int)
+    d["lose"] = 1 - d["win"]
+    d["rnd"] = (d["opp"] != d.groupby("season")["opp"].shift()).groupby(d["season"]).cumsum()   # 對手換了＝下一輪
+    k = ["season", "rnd"]
+    d["behind"] = d.groupby(k)["lose"].cumsum() > d.groupby(k)["win"].cumsum()   # 這一場打完，系列賽是落後的
+    s = (d.groupby(["season", "abbreviation", "rnd", "opp"])
+         .agg(w=("win", "sum"), l=("lose", "sum"), behind=("behind", "any")).reset_index())
+    return s[s["w"] == 4].reset_index(drop=True)
+
+
+# ===== 第四節淨勝分：誰靠收尾贏球（本季故事 2026-12-18）=====
+def quarter_margins(flow):
+    """第四節淨勝分（12/18）：每隊本季例行賽每一節平均贏或輸對手幾分，以及第四節和前三節的差。
+    flow＝pbp_game_flow（一場一列，home_periods／away_periods＝每節得分）。回傳 (每隊一列的表, 每場兩列的明細)；延長賽不算。"""
+    if flow is None or flow.empty or "home_periods" not in flow:
+        return pd.DataFrame(), pd.DataFrame()
+    f = flow.copy()
+    if "season_type" in f:
+        f = f[f["season_type"] == "Regular Season"]
+    if "score_check" in f:                       # 逐回合比分和官方對不上的比賽不算
+        f = f[f["score_check"].map(lambda v: str(v).strip().lower() not in ("false", "f", "0"))]
+    rows = []
+    for _, r in f.iterrows():
+        hp, ap = _periods(r.get("home_periods")), _periods(r.get("away_periods"))
+        if len(hp) < 4 or len(ap) < 4:           # 四節還沒齊就不算
+            continue
+        for team, opp, mine, theirs in [(r["home_abbr"], r["away_abbr"], hp, ap), (r["away_abbr"], r["home_abbr"], ap, hp)]:
+            row = {"game_id": r.get("game_id"), "game_date": r.get("game_date"), "abbreviation": team, "opp": opp}
+            for i in range(4):
+                row[f"q{i + 1}"] = mine[i] - theirs[i]          # 這一節我贏（正）或輸（負）幾分
+                row[f"tot{i + 1}"] = mine[i] + theirs[i]        # 這一節兩隊合計得幾分
+            rows.append(row)
+    G = pd.DataFrame(rows)
+    if G.empty:
+        return pd.DataFrame(), G
+    G["first3"] = G[["q1", "q2", "q3"]].sum(axis=1)
+    out = G.groupby("abbreviation").agg(
+        n=("q4", "size"), q1=("q1", "mean"), q2=("q2", "mean"), q3=("q3", "mean"), q4=("q4", "mean"),
+        first3=("first3", "mean")).reset_index()
+    out["first3_per_q"] = out["first3"] / 3                      # 前三節「每一節」平均淨勝分，才能和第四節一對一比
+    out["q4_edge"] = out["q4"] - out["first3_per_q"]             # 正數＝第四節比前面更會贏
+    return out, G
+
+
+# ===== 大領先守得住嗎（本季故事 2026-12-19）=====
+def lead_holds(flow, big=15):
+    """大領先守得住嗎（12/19）：每隊本季例行賽裡「這場曾經領先 big 分以上」的比賽，最後贏了幾場、只贏 5 分以內幾場、輸了幾場。
+    flow＝pbp_game_flow（home_max_lead／away_max_lead＝這場最多領先幾分）。回傳 (每隊一列的表, 每場一列的明細)。"""
+    need = ("home_max_lead", "away_max_lead", "home_pts", "away_pts", "home_abbr", "away_abbr")
+    if flow is None or flow.empty or any(c not in flow for c in need):
+        return pd.DataFrame(), pd.DataFrame()
+    f = flow.copy()
+    if "season_type" in f:
+        f = f[f["season_type"] == "Regular Season"]
+    if "score_check" in f:                       # 逐回合比分和官方對不上的比賽不算
+        f = f[f["score_check"].map(lambda v: str(v).strip().lower() not in ("false", "f", "0"))]
+    rows = []
+    for _, r in f.iterrows():
+        hp, ap = pd.to_numeric(r["home_pts"], errors="coerce"), pd.to_numeric(r["away_pts"], errors="coerce")
+        hl, al = pd.to_numeric(r["home_max_lead"], errors="coerce"), pd.to_numeric(r["away_max_lead"], errors="coerce")
+        if pd.isna(hp) or pd.isna(ap) or pd.isna(hl) or pd.isna(al) or hp == ap:
+            continue
+        for team, opp, lead, margin in [(r["home_abbr"], r["away_abbr"], hl, hp - ap), (r["away_abbr"], r["home_abbr"], al, ap - hp)]:
+            rows.append({"game_id": r.get("game_id"), "game_date": r.get("game_date"), "abbreviation": team, "opp": opp,
+                         "max_lead": int(lead), "margin": int(margin), "win": int(margin > 0)})
+    G = pd.DataFrame(rows)
+    if G.empty:
+        return pd.DataFrame(), G
+    G["big"] = G["max_lead"] >= big
+    G["close_win"] = (G["win"] == 1) & (G["margin"] <= 5)        # 贏了，但只贏 5 分以內＝差點被追上
+    G["blown"] = (G["big"]) & (G["win"] == 0)                    # 曾經領先很多卻輸球
+    B = G[G["big"]]
+    out = G.groupby("abbreviation").agg(n=("win", "size")).reset_index()
+    agg = B.groupby("abbreviation").agg(n_big=("win", "size"), won=("win", "sum"), close=("close_win", "sum"),
+                                        lost=("blown", "sum")).reset_index()
+    out = out.merge(agg, on="abbreviation", how="left")
+    for c in ("n_big", "won", "close", "lost"):
+        out[c] = out[c].fillna(0).astype(int)
+    out["hold_pct"] = out["won"] / out["n_big"].where(out["n_big"] > 0)      # 沒有大領先過的隊分母是 0，先留空白
+    bl = G[G["blown"]].groupby("abbreviation")["max_lead"].max()
+    out["worst_blown"] = out["abbreviation"].map(bl)                         # 輸球那場最多領先幾分
+    return out, G
+
+
+def prediction_hits(preds, tg):
+    """預測準不準（12/20）：每場比賽賽前預測看好的一方，最後有沒有贏？回傳 (每隊一列, 每場一列)。
+    preds＝recap_predictions（p_home＝主隊勝率）；tg＝recap_team_games（用來確認比賽已打完、誰贏）。
+    p_home 剛好 0.5 的比賽沒有「看好的一方」，不算；資料不夠時回傳兩張空表格。"""
+    if preds is None or preds.empty or tg is None or tg.empty:
+        return pd.DataFrame(), pd.DataFrame()
+    if any(c not in preds for c in ("game_id", "home_abbr", "away_abbr", "p_home")):
+        return pd.DataFrame(), pd.DataFrame()
+    p = preds.dropna(subset=["home_abbr", "away_abbr"]).copy()
+    p["p_home"] = pd.to_numeric(p["p_home"], errors="coerce")
+    p = p.dropna(subset=["p_home"]).drop_duplicates("game_id")
+    d = tg[tg["season_type"] == "Regular Season"] if "season_type" in tg else tg
+    d = d.dropna(subset=["wl"])[["game_id", "abbreviation", "wl"]]
+    home_win = d.merge(p[["game_id", "home_abbr"]], left_on=["game_id", "abbreviation"], right_on=["game_id", "home_abbr"])
+    home_win = home_win.assign(home_won=home_win["wl"] == "W")[["game_id", "home_won"]]
+    g = p.merge(home_win, on="game_id", how="inner")           # 只留已經打完的比賽
+    g = g[g["p_home"] != 0.5]
+    if g.empty:
+        return pd.DataFrame(), pd.DataFrame()
+    g["fav"] = g["home_abbr"].where(g["p_home"] > 0.5, g["away_abbr"])      # 賽前看好的一隊
+    g["dog"] = g["away_abbr"].where(g["p_home"] > 0.5, g["home_abbr"])
+    g["fav_p"] = g["p_home"].where(g["p_home"] > 0.5, 1 - g["p_home"])      # 看好的一隊的勝率（0.5～1）
+    g["hit"] = (g["p_home"] > 0.5) == g["home_won"]
+    G = g[["game_id", "game_date", "home_abbr", "away_abbr", "fav", "dog", "fav_p", "hit"]].reset_index(drop=True)
+    # 一場拆成兩列（兩隊各算一次），再算每隊相關的比賽猜中幾場
+    two = pd.concat([G.assign(abbreviation=G["home_abbr"]), G.assign(abbreviation=G["away_abbr"])])
+    two["is_fav"] = two["abbreviation"] == two["fav"]
+    two["upset_win"] = (~two["is_fav"]) & (~two["hit"])          # 不被看好卻贏了
+    two["upset_loss"] = two["is_fav"] & (~two["hit"])            # 被看好卻輸了
+    Q = two.groupby("abbreviation").agg(n=("hit", "size"), right=("hit", "sum"), upset_win=("upset_win", "sum"),
+                                        upset_loss=("upset_loss", "sum")).reset_index()
+    Q["hit_pct"] = Q["right"] / Q["n"]
+    return Q.sort_values(["hit_pct", "n"], ascending=False).reset_index(drop=True), G
+
+
+# ===== 第一節起跑：第一節就領先，最後贏幾成（本季故事 2026-12-21）=====
+def fast_starts(flow, big=10):
+    """第一節起跑（12/21）：每隊本季例行賽第一節打完領先幾場、領先的那些場最後贏幾場。
+    flow＝pbp_game_flow（一場一列，home_periods／away_periods＝每節得分）。回傳 (每隊一列的表, 每場兩列的明細)。"""
+    if flow is None or flow.empty or "home_periods" not in flow or "away_periods" not in flow:
+        return pd.DataFrame(), pd.DataFrame()
+    f = flow.copy()
+    if "season_type" in f:
+        f = f[f["season_type"] == "Regular Season"]
+    if "score_check" in f:                       # 逐回合比分和官方對不上的比賽不算
+        f = f[f["score_check"].map(lambda v: str(v).strip().lower() not in ("false", "f", "0"))]
+    rows = []
+    for _, r in f.iterrows():
+        hp, ap = _periods(r.get("home_periods")), _periods(r.get("away_periods"))
+        if len(hp) < 4 or len(ap) < 4 or sum(hp) == sum(ap):     # 四節沒齊、或分不出輸贏就不算
+            continue
+        for team, opp, mine, theirs in [(r["home_abbr"], r["away_abbr"], hp, ap), (r["away_abbr"], r["home_abbr"], ap, hp)]:
+            rows.append({"game_id": r.get("game_id"), "game_date": r.get("game_date"), "abbreviation": team,
+                         "opp": opp, "lead1": mine[0] - theirs[0], "win": int(sum(mine) > sum(theirs))})
+    G = pd.DataFrame(rows)
+    if G.empty:
+        return pd.DataFrame(), G
+    G["ahead"] = G["lead1"] > 0                  # 第一節打完領先（平手不算領先）
+    G["behind"] = G["lead1"] < 0
+    G["big"] = G["lead1"] >= big                 # 第一節就領先很多
+    G["ahead_win"] = (G["ahead"] & (G["win"] == 1)).astype(int)
+    G["behind_win"] = (G["behind"] & (G["win"] == 1)).astype(int)
+    out = G.groupby("abbreviation").agg(
+        n=("win", "size"), n_ahead=("ahead", "sum"), ahead_w=("ahead_win", "sum"),
+        n_behind=("behind", "sum"), behind_w=("behind_win", "sum"), q1=("lead1", "mean")).reset_index()
+    out["ahead_pct"] = out["n_ahead"] / out["n"]                                   # 幾成的比賽第一節領先
+    out["hold_pct"] = out["ahead_w"] / out["n_ahead"].where(out["n_ahead"] > 0)    # 領先之後贏幾成
+    return out, G
+
+
+# ===== 第四節的功勞（本季故事 2026-12-22）=====
+def q4_sources(flow):
+    """第四節的功勞（12/22）：把每隊「第四節平均淨勝分」拆成兩半——第四節得分比全聯盟平均多幾分（進攻），
+    和第四節失分比全聯盟平均少幾分（守備）；兩半加起來剛好等於第四節淨勝分。
+    flow＝pbp_game_flow（一場一列，home_periods／away_periods＝每節得分）。回傳 (每隊一列的表, 每場兩列的明細, 全聯盟第四節每隊平均得分)；延長賽不算。"""
+    empty = pd.DataFrame()
+    if flow is None or flow.empty or "home_periods" not in flow or "away_periods" not in flow:
+        return empty, empty, None
+    f = flow.copy()
+    if "season_type" in f:
+        f = f[f["season_type"] == "Regular Season"]
+    if "score_check" in f:                       # 逐回合比分和官方對不上的比賽不算
+        f = f[f["score_check"].map(lambda v: str(v).strip().lower() not in ("false", "f", "0"))]
+    rows = []
+    for _, r in f.iterrows():
+        hp, ap = _periods(r.get("home_periods")), _periods(r.get("away_periods"))
+        if len(hp) < 4 or len(ap) < 4:           # 四節還沒齊就不算
+            continue
+        for team, opp, mine, theirs in [(r["home_abbr"], r["away_abbr"], hp, ap), (r["away_abbr"], r["home_abbr"], ap, hp)]:
+            rows.append({"game_id": r.get("game_id"), "game_date": r.get("game_date"), "abbreviation": team, "opp": opp,
+                         "q4_for": mine[3], "q4_against": theirs[3]})
+    G = pd.DataFrame(rows)
+    if G.empty:
+        return empty, G, None
+    lg = float(G["q4_for"].mean())               # 每場每隊第四節平均得分；一場拆兩列，所以得分和失分的全聯盟平均一樣
+    G["q4"] = G["q4_for"] - G["q4_against"]
+    out = G.groupby("abbreviation").agg(
+        n=("q4", "size"), q4_for=("q4_for", "mean"), q4_against=("q4_against", "mean"), q4=("q4", "mean")).reset_index()
+    out["off_edge"] = out["q4_for"] - lg         # 正數＝第四節得分比平均多
+    out["def_edge"] = lg - out["q4_against"]     # 正數＝第四節失分比平均少
+    return out, G, lg
+
+
+# ===== 12/23 新增：客場之旅（複製下面全部，貼在你的 season_stats.py 最後面）=====
+def _road_trip_rows(d, keys):
+    """客場之旅（12/23）的底層：把每隊的客場比賽分成「一趟一趟」，標出這是這一趟的第幾場、這一趟共幾場。
+    d＝已經排好日期、有 home（True/False）和 win（1/0）兩欄；keys＝用哪幾欄分隊（本季是縮寫，歷屆冠軍是球季＋縮寫）。
+    做法：同一隊依日期往下數，每打一場主場，「趟數」就加 1；客場比賽連在一起（中間沒有主場）就是同一趟。"""
+    d = d.copy()
+    d["trip"] = d.groupby(keys)["home"].cumsum()
+    r = d[~d["home"]].copy()
+    r["trip_game"] = r.groupby(keys + ["trip"]).cumcount() + 1
+    r["trip_len"] = r.groupby(keys + ["trip"])["trip_game"].transform("max")
+    return r
+
+
+def road_trips(tg):
+    """客場之旅（12/23）：連續在外面打，打到第幾場會累？
+    回傳 (by_n, teams)：by_n＝全聯盟「這一趟的第 1、2、3、4 場以後」各贏幾場；teams＝每隊前兩場、第 3 場以後、最長一趟的戰績。
+    只看已打完的例行賽；延期補賽照實際比賽日期排。"""
+    if tg is None or tg.empty or "is_home" not in tg or "wl" not in tg or "abbreviation" not in tg:
+        return pd.DataFrame(), pd.DataFrame()
+    d = tg[tg["season_type"] == "Regular Season"] if "season_type" in tg else tg
+    d = d.dropna(subset=["wl"]).copy()
+    if d.empty:
+        return pd.DataFrame(), pd.DataFrame()
+    d["home"] = _home_flag(d["is_home"])
+    d["win"] = (d["wl"] == "W").astype(int)
+    d = d.sort_values(["abbreviation"] + [c for c in ("game_date", "game_id") if c in d])
+    r = _road_trip_rows(d, ["abbreviation"])
+    if r.empty:
+        return pd.DataFrame(), pd.DataFrame()
+    r["bin"] = r["trip_game"].clip(upper=4)
+    by_n = r.groupby("bin")["win"].agg(w="sum", g="size").reset_index()
+    by_n["pct"] = by_n["w"] / by_n["g"]
+    rows = []
+    for abbr, x in r.groupby("abbreviation"):
+        early, late = x[x["trip_game"] <= 2], x[x["trip_game"] >= 3]
+        trips = x.groupby("trip").agg(n=("trip_game", "max"), w=("win", "sum"))
+        best = trips.sort_values(["n", "w"]).iloc[-1]                # 最長的一趟（一樣長就取贏得多的）
+        rows.append({"abbreviation": abbr, "road_g": len(x), "road_w": int(x["win"].sum()),
+                     "early_g": len(early), "early_w": int(early["win"].sum()),
+                     "late_g": len(late), "late_w": int(late["win"].sum()),
+                     "trips": len(trips), "longest": int(best["n"]), "long_w": int(best["w"])})
+    teams = pd.DataFrame(rows)
+    teams["early_pct"] = teams["early_w"] / teams["early_g"].where(teams["early_g"] > 0)
+    teams["late_pct"] = teams["late_w"] / teams["late_g"].where(teams["late_g"] > 0)
+    return by_n, teams
+
+
+def champ_road_trips(tgh, champs):
+    """歷屆冠軍奪冠那一季例行賽：客場連戰「前兩場」和「第 3 場以後」各贏幾成。
+    tgh＝team_games 加上 games 的日期與球季；整季場數不到 40 的球季（資料不完整）不算。"""
+    if tgh is None or tgh.empty or champs is None or champs.empty or "is_home" not in tgh:
+        return pd.DataFrame()
+    d = tgh[tgh["season_type"] == "Regular Season"].dropna(subset=["wl"]).copy()
+    d["team_id"] = pd.to_numeric(d["team_id"], errors="coerce")
+    c = champs[["season", "team_id", "abbreviation"]].copy()
+    c["team_id"] = pd.to_numeric(c["team_id"], errors="coerce")
+    d = d.merge(c, on=["season", "team_id"])
+    if d.empty:
+        return pd.DataFrame()
+    d["home"] = _home_flag(d["is_home"])
+    d["win"] = (d["wl"] == "W").astype(int)
+    d = d.sort_values(["season", "abbreviation", "game_date", "game_id"])
+    full = d.groupby(["season", "abbreviation"])["win"].size()
+    r = _road_trip_rows(d, ["season", "abbreviation"])
+    rows = []
+    for (season, abbr), x in r.groupby(["season", "abbreviation"]):
+        if full.get((season, abbr), 0) < 40:
+            continue
+        e, l = x[x["trip_game"] <= 2], x[x["trip_game"] >= 3]
+        rows.append({"season": season, "abbreviation": abbr, "early_g": len(e), "early_w": int(e["win"].sum()),
+                     "late_g": len(l), "late_w": int(l["win"].sum())})
+    out = pd.DataFrame(rows)
+    if out.empty:
+        return out
+    out["early_pct"] = out["early_w"] / out["early_g"].where(out["early_g"] > 0)
+    out["late_pct"] = out["late_w"] / out["late_g"].where(out["late_g"] > 0)
+    return out.sort_values("season").reset_index(drop=True)
+
+
+# ===== 12/24 新增：主場連戰 =====
+def _home_stand_rows(d, keys):
+    """主場連戰（12/24）的底層：把每隊的主場比賽分成「一段一段」，標出這是這一段的第幾場、這一段共幾場。
+    d＝已經排好日期、有 home（True/False）和 win（1/0）兩欄；keys＝用哪幾欄分隊（本季是縮寫，歷屆冠軍是球季＋縮寫）。
+    做法和客場之旅相反：同一隊依日期往下數，每打一場客場，「段數」就加 1；主場比賽連在一起（中間沒有客場）就是同一段。"""
+    d = d.copy()
+    d["stand"] = (~d["home"]).astype(int).groupby([d[k] for k in keys]).cumsum()
+    r = d[d["home"]].copy()
+    r["stand_game"] = r.groupby(keys + ["stand"]).cumcount() + 1
+    r["stand_len"] = r.groupby(keys + ["stand"])["stand_game"].transform("max")
+    return r
+
+
+def home_stands(tg):
+    """主場連戰（12/24）：連續在家打，打到第幾場主場優勢會變小？
+    回傳 (by_n, teams)：by_n＝全聯盟「這一段的第 1、2、3、4 場以後」主隊各贏幾場；teams＝每隊前兩場、第 3 場以後、最長一段的戰績。
+    只看已打完的例行賽；延期補賽照實際比賽日期排。"""
+    if tg is None or tg.empty or "is_home" not in tg or "wl" not in tg or "abbreviation" not in tg:
+        return pd.DataFrame(), pd.DataFrame()
+    d = tg[tg["season_type"] == "Regular Season"] if "season_type" in tg else tg
+    d = d.dropna(subset=["wl"]).copy()
+    if d.empty:
+        return pd.DataFrame(), pd.DataFrame()
+    d["home"] = _home_flag(d["is_home"])
+    d["win"] = (d["wl"] == "W").astype(int)
+    d = d.sort_values(["abbreviation"] + [c for c in ("game_date", "game_id") if c in d])
+    r = _home_stand_rows(d, ["abbreviation"])
+    if r.empty:
+        return pd.DataFrame(), pd.DataFrame()
+    r["bin"] = r["stand_game"].clip(upper=4)
+    by_n = r.groupby("bin")["win"].agg(w="sum", g="size").reset_index()
+    by_n["pct"] = by_n["w"] / by_n["g"]
+    rows = []
+    for abbr, x in r.groupby("abbreviation"):
+        early, late = x[x["stand_game"] <= 2], x[x["stand_game"] >= 3]
+        stands = x.groupby("stand").agg(n=("stand_game", "max"), w=("win", "sum"))
+        best = stands.sort_values(["n", "w"]).iloc[-1]                # 最長的一段（一樣長就取贏得多的）
+        rows.append({"abbreviation": abbr, "home_g": len(x), "home_w": int(x["win"].sum()),
+                     "early_g": len(early), "early_w": int(early["win"].sum()),
+                     "late_g": len(late), "late_w": int(late["win"].sum()),
+                     "stands": len(stands), "longest": int(best["n"]), "long_w": int(best["w"])})
+    teams = pd.DataFrame(rows)
+    teams["early_pct"] = teams["early_w"] / teams["early_g"].where(teams["early_g"] > 0)
+    teams["late_pct"] = teams["late_w"] / teams["late_g"].where(teams["late_g"] > 0)
+    return by_n, teams
+
+
+def champ_home_stands(tgh, champs):
+    """歷屆冠軍奪冠那一季例行賽：主場連戰「前兩場」和「第 3 場以後」各贏幾成。
+    tgh＝team_games 加上 games 的日期與球季；整季場數不到 40 的球季（資料不完整）不算。"""
+    if tgh is None or tgh.empty or champs is None or champs.empty or "is_home" not in tgh:
+        return pd.DataFrame()
+    d = tgh[tgh["season_type"] == "Regular Season"].dropna(subset=["wl"]).copy()
+    d["team_id"] = pd.to_numeric(d["team_id"], errors="coerce")
+    c = champs[["season", "team_id", "abbreviation"]].copy()
+    c["team_id"] = pd.to_numeric(c["team_id"], errors="coerce")
+    d = d.merge(c, on=["season", "team_id"])
+    if d.empty:
+        return pd.DataFrame()
+    d["home"] = _home_flag(d["is_home"])
+    d["win"] = (d["wl"] == "W").astype(int)
+    d = d.sort_values(["season", "abbreviation", "game_date", "game_id"])
+    full = d.groupby(["season", "abbreviation"])["win"].size()
+    r = _home_stand_rows(d, ["season", "abbreviation"])
+    rows = []
+    for (season, abbr), x in r.groupby(["season", "abbreviation"]):
+        if full.get((season, abbr), 0) < 40:
+            continue
+        e, l = x[x["stand_game"] <= 2], x[x["stand_game"] >= 3]
+        rows.append({"season": season, "abbreviation": abbr, "early_g": len(e), "early_w": int(e["win"].sum()),
+                     "late_g": len(l), "late_w": int(l["win"].sum())})
+    out = pd.DataFrame(rows)
+    if out.empty:
+        return out
+    out["early_pct"] = out["early_w"] / out["early_g"].where(out["early_g"] > 0)
+    out["late_pct"] = out["late_w"] / out["late_g"].where(out["late_g"] > 0)
+    return out.sort_values("season").reset_index(drop=True)
+
+
+def score_split(tg):
+    """高比分 vs 低比分（12/25）：把本季每場比賽依「兩隊合計得分」切成高比分、低比分兩半，看每隊在哪一半比較會贏。
+    回傳 (info, teams)：info＝{"cut": 合計得分的中位數, "games": 比賽場數}；teams＝每隊兩種比賽的戰績、場均合計得分。
+    只看已打完的例行賽；合計剛好等於中位數的比賽不分到任何一邊。"""
+    need = {"abbreviation", "game_id", "wl", "pts", "opp_pts"}
+    if tg is None or tg.empty or not need.issubset(tg.columns):
+        return {}, pd.DataFrame()
+    d = tg[tg["season_type"] == "Regular Season"] if "season_type" in tg else tg
+    d = d.dropna(subset=["wl", "pts", "opp_pts"]).copy()
+    for c in ["pts", "opp_pts"]:
+        d[c] = pd.to_numeric(d[c], errors="coerce")
+    d = d.dropna(subset=["pts", "opp_pts"])
+    if d.empty:
+        return {}, pd.DataFrame()
+    d["total"] = d["pts"] + d["opp_pts"]
+    cut = float(d.drop_duplicates("game_id")["total"].median())      # 一場比賽有兩列（兩隊），先去重再取中位數
+    info = {"cut": cut, "games": int(d["game_id"].nunique())}
+    d["win"] = (d["wl"] == "W").astype(int)
+    avg = d.groupby("abbreviation")["total"].agg(g="size", avg_total="mean")
+    x = d[d["total"] != cut].copy()
+    x["high"] = x["total"] > cut
+    rows = []
+    for abbr, a in avg.iterrows():
+        t = x[x["abbreviation"] == abbr]
+        h, l = t[t["high"]], t[~t["high"]]
+        rows.append({"abbreviation": abbr, "g": int(a["g"]), "avg_total": float(a["avg_total"]),
+                     "high_g": len(h), "high_w": int(h["win"].sum()), "low_g": len(l), "low_w": int(l["win"].sum())})
+    teams = pd.DataFrame(rows)
+    teams["high_pct"] = teams["high_w"] / teams["high_g"].where(teams["high_g"] > 0)
+    teams["low_pct"] = teams["low_w"] / teams["low_g"].where(teams["low_g"] > 0)
+    teams["gap"] = teams["high_pct"] - teams["low_pct"]              # 正＝高比分的比賽比較會贏
+    teams["rk_total"] = teams["avg_total"].rank(ascending=False, method="min")   # 1＝比賽最常打成高比分
+    return info, teams
+
+
+# ===== 12/26 新增：三分球對決（奪冠列車第 30 節）=====
+
+def three_duel(tg):
+    """三分球對決（12/26）：每場比賽比「誰投進的三分球比較多」，看每隊贏了三分球對決時勝率多少、輸了對決時勝率多少。
+    同一個 game_id 的另一隊＝對手；只看已打完的例行賽；三分球投進數一樣多的比賽不分邊。
+    回傳 (info, teams)：info＝全聯盟「贏對決／輸對決」的場數與勝率；teams＝每隊一列。"""
+    need = {"game_id", "abbreviation", "wl", "fg3m"}
+    if tg is None or tg.empty or not need.issubset(tg.columns):
+        return {}, pd.DataFrame()
+    d = tg[tg["season_type"] == "Regular Season"] if "season_type" in tg else tg
+    d = d.dropna(subset=["wl", "fg3m"])[["game_id", "abbreviation", "wl", "fg3m"]].copy()
+    d["fg3m"] = pd.to_numeric(d["fg3m"], errors="coerce")
+    d = d.dropna(subset=["fg3m"])
+    opp = d[["game_id", "abbreviation", "fg3m"]].rename(columns={"abbreviation": "opp", "fg3m": "o_fg3m"})
+    m = d.merge(opp, on="game_id")
+    m = m[m["abbreviation"] != m["opp"]].copy()               # 丟掉「自己配自己」，剩下的就是對手
+    if m.empty:
+        return {}, pd.DataFrame()
+    m["win"] = (m["wl"] == "W").astype(int)
+    m["diff"] = m["fg3m"] - m["o_fg3m"]                        # 正數＝這場自己投進比對手多
+    won, lost = m[m["diff"] > 0], m[m["diff"] < 0]
+    info = {"games": int(m["game_id"].nunique()), "won_g": len(won), "won_w": int(won["win"].sum()),
+            "lost_g": len(lost), "lost_w": int(lost["win"].sum()), "tie_g": int((m["diff"] == 0).sum())}
+    rows = []
+    for abbr, t in m.groupby("abbreviation"):
+        a, b = t[t["diff"] > 0], t[t["diff"] < 0]
+        rows.append({"abbreviation": abbr, "g": len(t), "w": int(t["win"].sum()), "avg_diff": float(t["diff"].mean()),
+                     "won_g": len(a), "won_w": int(a["win"].sum()), "lost_g": len(b), "lost_w": int(b["win"].sum())})
+    teams = pd.DataFrame(rows)
+    teams["won_pct"] = teams["won_w"] / teams["won_g"].where(teams["won_g"] > 0)
+    teams["lost_pct"] = teams["lost_w"] / teams["lost_g"].where(teams["lost_g"] > 0)
+    teams["rk_diff"] = teams["avg_diff"].rank(ascending=False, method="min")   # 1＝每場三分投進比對手多最多
+    return info, teams
+
+
+def champ_three_margin(league, champs):
+    """歷屆冠軍奪冠那一季（例行賽）：每場三分球投進數比對手多幾顆，在同一季 30 隊裡排第幾（1＝最多）。一位冠軍一列。"""
+    need = ["season", "season_type", "team_id", "fg3m", "opp_fg3m", "gp"]
+    if league is None or league.empty or champs is None or champs.empty or not set(need) <= set(league.columns):
+        return pd.DataFrame()
+    d = league[league["season_type"] == "Regular Season"][need].copy()
+    for c in need[2:]:
+        d[c] = pd.to_numeric(d[c], errors="coerce")
+    d = d.dropna()
+    d = d[d["gp"] > 0]
+    d["margin"] = (d["fg3m"] - d["opp_fg3m"]) / d["gp"]
+    by = d.groupby("season")
+    d["n_teams"] = by["team_id"].transform("size")
+    d["rk"] = by["margin"].rank(ascending=False, method="min")
+    c = champs[["season", "team_id", "abbreviation"]].copy()
+    c["team_id"] = pd.to_numeric(c["team_id"], errors="coerce")
+    out = d[d["n_teams"] >= 20].merge(c, on=["season", "team_id"])
+    return out[["season", "abbreviation", "margin", "rk", "n_teams"]].sort_values("season").reset_index(drop=True)
