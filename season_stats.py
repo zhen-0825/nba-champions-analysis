@@ -2052,3 +2052,58 @@ def champ_three_margin(league, champs):
     c["team_id"] = pd.to_numeric(c["team_id"], errors="coerce")
     out = d[d["n_teams"] >= 20].merge(c, on=["season", "team_id"])
     return out[["season", "abbreviation", "margin", "rk", "n_teams"]].sort_values("season").reset_index(drop=True)
+
+
+# ===== 12/27 新增：失誤對決（奪冠列車第 31 節）=====
+
+def turnover_duel(tg):
+    """失誤對決（12/27）：每場比賽比「誰的失誤比對手少」，看每隊贏了對決（失誤比對手少）時勝率多少、輸了對決時勝率多少。
+    同一個 game_id 的另一隊＝對手；只看已打完的例行賽；失誤數一樣多的比賽不分邊。
+    回傳 (info, teams)：info＝全聯盟「贏對決／輸對決」的場數與勝率；teams＝每隊一列（avg_diff＝平均少失誤幾次，正數＝比對手少）。"""
+    need = {"game_id", "abbreviation", "wl", "tov"}
+    if tg is None or tg.empty or not need.issubset(tg.columns):
+        return {}, pd.DataFrame()
+    d = tg[tg["season_type"] == "Regular Season"] if "season_type" in tg else tg
+    d = d.dropna(subset=["wl", "tov"])[["game_id", "abbreviation", "wl", "tov"]].copy()
+    d["tov"] = pd.to_numeric(d["tov"], errors="coerce")
+    d = d.dropna(subset=["tov"])
+    opp = d[["game_id", "abbreviation", "tov"]].rename(columns={"abbreviation": "opp", "tov": "o_tov"})
+    m = d.merge(opp, on="game_id")
+    m = m[m["abbreviation"] != m["opp"]].copy()               # 丟掉「自己配自己」，剩下的就是對手
+    if m.empty:
+        return {}, pd.DataFrame()
+    m["win"] = (m["wl"] == "W").astype(int)
+    m["diff"] = m["o_tov"] - m["tov"]                          # 正數＝這場自己的失誤比對手少
+    won, lost = m[m["diff"] > 0], m[m["diff"] < 0]
+    info = {"games": int(m["game_id"].nunique()), "won_g": len(won), "won_w": int(won["win"].sum()),
+            "lost_g": len(lost), "lost_w": int(lost["win"].sum()), "tie_g": int((m["diff"] == 0).sum())}
+    rows = []
+    for abbr, t in m.groupby("abbreviation"):
+        a, b = t[t["diff"] > 0], t[t["diff"] < 0]
+        rows.append({"abbreviation": abbr, "g": len(t), "w": int(t["win"].sum()), "avg_diff": float(t["diff"].mean()),
+                     "won_g": len(a), "won_w": int(a["win"].sum()), "lost_g": len(b), "lost_w": int(b["win"].sum())})
+    teams = pd.DataFrame(rows)
+    teams["won_pct"] = teams["won_w"] / teams["won_g"].where(teams["won_g"] > 0)
+    teams["lost_pct"] = teams["lost_w"] / teams["lost_g"].where(teams["lost_g"] > 0)
+    teams["rk_diff"] = teams["avg_diff"].rank(ascending=False, method="min")   # 1＝每場失誤比對手少最多
+    return info, teams
+
+
+def champ_tov_margin(league, champs):
+    """歷屆冠軍奪冠那一季（例行賽）：每場失誤比對手少幾次，在同一季 30 隊裡排第幾（1＝少最多）。一位冠軍一列。"""
+    need = ["season", "season_type", "team_id", "tov", "opp_tov", "gp"]
+    if league is None or league.empty or champs is None or champs.empty or not set(need) <= set(league.columns):
+        return pd.DataFrame()
+    d = league[league["season_type"] == "Regular Season"][need].copy()
+    for c in need[2:]:
+        d[c] = pd.to_numeric(d[c], errors="coerce")
+    d = d.dropna()
+    d = d[d["gp"] > 0]
+    d["margin"] = (d["opp_tov"] - d["tov"]) / d["gp"]          # 正數＝自己的失誤比對手少
+    by = d.groupby("season")
+    d["n_teams"] = by["team_id"].transform("size")
+    d["rk"] = by["margin"].rank(ascending=False, method="min")
+    c = champs[["season", "team_id", "abbreviation"]].copy()
+    c["team_id"] = pd.to_numeric(c["team_id"], errors="coerce")
+    out = d[d["n_teams"] >= 20].merge(c, on=["season", "team_id"])
+    return out[["season", "abbreviation", "margin", "rk", "n_teams"]].sort_values("season").reset_index(drop=True)

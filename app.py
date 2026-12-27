@@ -3246,6 +3246,53 @@ if PAGE == "奪冠列車":
                     num_cols=("每場三分多投進", "第幾"), dot_col="球隊", colors=TEAM_COLORS)
                 st.caption("只算已打完的例行賽；贏對決＝這場三分球投進數比對手多，輸對決＝比對手少，一樣多的比賽不算。戰績是「勝-敗」。")
 
+        # ===== 31. 失誤對決：誰的失誤比對手少，贏幾成（本季故事 2026-12-27）=====
+        INFO31, TM31 = ss.turnover_duel(S["tg"])
+        slot31 = section("31　失誤對決：誰的失誤比對手少，贏幾成",
+                         "每場比賽比「誰的失誤比較少」。上面的長條看全聯盟：失誤比對手少（贏了對決）的那一隊、失誤比對手多（輸了對決）的那一隊，各贏幾成；"
+                         "下面的啞鈴看列車前 10 隊：灰點＝失誤比對手多時的勝率，紫點＝失誤比對手少時的勝率（空心點＝其中一邊少於 5 場，只能參考）。冠軍指數前 10 隊。",
+                         anchor="train31")
+        if not INFO31 or TM31.empty or not (INFO31["won_g"] and INFO31["lost_g"]):
+            st.info("本季還沒有已打完的失誤資料（recap_team_games 的 tov），每天 15:30 更新後就會出現。")
+        else:
+            fig = hbar(["失誤比對手少的隊", "失誤比對手多的隊"],
+                       [INFO31["won_w"] / INFO31["won_g"] * 100, INFO31["lost_w"] / INFO31["lost_g"] * 100],
+                       [ACCENT, SEASON_GREY],
+                       [f"{INFO31['won_w'] / INFO31['won_g']:.0%}｜{INFO31['won_w']} 勝 {INFO31['won_g'] - INFO31['won_w']} 敗",
+                        f"{INFO31['lost_w'] / INFO31['lost_g']:.0%}｜{INFO31['lost_w']} 勝 {INFO31['lost_g'] - INFO31['lost_w']} 敗"],
+                       44 * 2 + 40)
+            st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+            D31 = T[["abbreviation"]].head(10).merge(TM31, on="abbreviation", how="inner")
+            D31 = D31[(D31["won_g"] >= 3) & (D31["lost_g"] >= 3)].sort_values("lost_pct")
+            if len(D31) >= 2:
+                st.caption("列車前 10 隊：失誤比對手多 vs 比對手少的勝率；括號＝（失誤比對手少時的勝-敗｜失誤比對手多時的勝-敗），依「失誤比對手多時的勝率」由小到大排")
+                fig = dumbbell([f"{zh(a)}（{int(ww)}-{int(wg - ww)}｜{int(lw)}-{int(lg - lw)}）"
+                                for a, ww, wg, lw, lg in zip(D31["abbreviation"], D31["won_w"], D31["won_g"], D31["lost_w"], D31["lost_g"])],
+                               list(D31["lost_pct"] * 100), list(D31["won_pct"] * 100), "失誤比對手多", "失誤比對手少",
+                               34 * len(D31) + 70, unit="%", hollow=list((D31["won_g"] < 5) | (D31["lost_g"] < 5)))
+                st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+            else:
+                st.caption("列車前 10 隊裡，失誤比對手少、多各打過 3 場以上的球隊還不到 2 隊，圖先不畫；打滿幾場後就會出現。")
+            try:
+                CH31 = ss.champ_tov_margin(league, champs)
+            except Exception:
+                CH31 = pd.DataFrame()
+            reg31 = S["tg"][S["tg"]["season_type"] == "Regular Season"]["game_id"].nunique()
+            lines, chk = sto.turnover_duel_lines(INFO31, TM31, CH31, zh, list(T["abbreviation"].head(10)), reg31)
+            insight(lines, where=slot31, check=chk)
+            to_story("冠軍密碼", "train_to_code31")
+            with st.expander("全部球隊：失誤對決的戰績"):
+                A31 = TM31.sort_values("avg_diff", ascending=False)
+                fmt31 = lambda w, g: f"{int(w)}-{int(g - w)}" if g else "—"
+                nice_table(pd.DataFrame({
+                    "球隊": [zh(a) for a in A31["abbreviation"]], "_key": A31["abbreviation"],
+                    "每場少失誤": [f"{v:+.1f}" for v in A31["avg_diff"]],
+                    "第幾": A31["rk_diff"].astype(int),
+                    "失誤較少的戰績": [fmt31(w, g) for w, g in zip(A31["won_w"], A31["won_g"])],
+                    "失誤較多的戰績": [fmt31(w, g) for w, g in zip(A31["lost_w"], A31["lost_g"])]}),
+                    num_cols=("每場少失誤", "第幾"), dot_col="球隊", colors=TEAM_COLORS)
+                st.caption("只算已打完的例行賽；贏對決＝這場失誤比對手少，輸對決＝比對手多，一樣多的比賽不算。戰績是「勝-敗」。")
+
 # ---------- 焦點人物：本季誰最值得看？（2026-11-23 改版新頁）----------
 if PAGE == "焦點人物":
     S = season_data()
