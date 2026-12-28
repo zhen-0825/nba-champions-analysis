@@ -3250,7 +3250,7 @@ if PAGE == "奪冠列車":
         INFO31, TM31 = ss.turnover_duel(S["tg"])
         slot31 = section("31　失誤對決：誰的失誤比對手少，贏幾成",
                          "每場比賽比「誰的失誤比較少」。上面的長條看全聯盟：失誤比對手少（贏了對決）的那一隊、失誤比對手多（輸了對決）的那一隊，各贏幾成；"
-                         "下面的啞鈴看列車前 10 隊：灰點＝失誤比對手多時的勝率，紫點＝失誤比對手少時的勝率（空心點＝其中一邊少於 5 場，只能參考）。冠軍指數前 10 隊。",
+                         "下面的啞鈴看列車前 10 隊：灰點＝助攻比對手少時的勝率，紫點＝助攻比對手多時的勝率（空心點＝其中一邊少於 5 場，只能參考）。冠軍指數前 10 隊。",
                          anchor="train31")
         if not INFO31 or TM31.empty or not (INFO31["won_g"] and INFO31["lost_g"]):
             st.info("本季還沒有已打完的失誤資料（recap_team_games 的 tov），每天 15:30 更新後就會出現。")
@@ -3292,6 +3292,53 @@ if PAGE == "奪冠列車":
                     "失誤較多的戰績": [fmt31(w, g) for w, g in zip(A31["lost_w"], A31["lost_g"])]}),
                     num_cols=("每場少失誤", "第幾"), dot_col="球隊", colors=TEAM_COLORS)
                 st.caption("只算已打完的例行賽；贏對決＝這場失誤比對手少，輸對決＝比對手多，一樣多的比賽不算。戰績是「勝-敗」。")
+
+        # ===== 32. 助攻對決：誰的助攻比對手多，贏幾成（本季故事 2026-12-28）=====
+        INFO32, TM32 = ss.assist_duel(S["tg"])
+        slot32 = section("32　助攻對決：誰的助攻比對手多，贏幾成",
+                         "每場比賽比「誰的助攻比較多」。上面的長條看全聯盟：助攻比對手多（贏了對決）的那一隊、助攻比對手少（輸了對決）的那一隊，各贏幾成；"
+                         "下面的啞鈴看列車前 10 隊：灰點＝助攻比對手少時的勝率，紫點＝助攻比對手多時的勝率（空心點＝其中一邊少於 5 場，只能參考）。冠軍指數前 10 隊。",
+                         anchor="train32")
+        if not INFO32 or TM32.empty or not (INFO32["won_g"] and INFO32["lost_g"]):
+            st.info("本季還沒有已打完的助攻資料（recap_team_games 的 ast），每天 15:30 更新後就會出現。")
+        else:
+            fig = hbar(["助攻比對手多的隊", "助攻比對手少的隊"],
+                       [INFO32["won_w"] / INFO32["won_g"] * 100, INFO32["lost_w"] / INFO32["lost_g"] * 100],
+                       [ACCENT, SEASON_GREY],
+                       [f"{INFO32['won_w'] / INFO32['won_g']:.0%}｜{INFO32['won_w']} 勝 {INFO32['won_g'] - INFO32['won_w']} 敗",
+                        f"{INFO32['lost_w'] / INFO32['lost_g']:.0%}｜{INFO32['lost_w']} 勝 {INFO32['lost_g'] - INFO32['lost_w']} 敗"],
+                       44 * 2 + 40)
+            st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+            D32 = T[["abbreviation"]].head(10).merge(TM32, on="abbreviation", how="inner")
+            D32 = D32[(D32["won_g"] >= 3) & (D32["lost_g"] >= 3)].sort_values("lost_pct")
+            if len(D32) >= 2:
+                st.caption("列車前 10 隊：助攻比對手少 vs 比對手多的勝率；括號＝（助攻比對手多時的勝-敗｜助攻比對手少時的勝-敗），依「助攻比對手少時的勝率」由小到大排")
+                fig = dumbbell([f"{zh(a)}（{int(ww)}-{int(wg - ww)}｜{int(lw)}-{int(lg - lw)}）"
+                                for a, ww, wg, lw, lg in zip(D32["abbreviation"], D32["won_w"], D32["won_g"], D32["lost_w"], D32["lost_g"])],
+                               list(D32["lost_pct"] * 100), list(D32["won_pct"] * 100), "助攻比對手少", "助攻比對手多",
+                               34 * len(D32) + 70, unit="%", hollow=list((D32["won_g"] < 5) | (D32["lost_g"] < 5)))
+                st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+            else:
+                st.caption("列車前 10 隊裡，助攻比對手多、少各打過 3 場以上的球隊還不到 2 隊，圖先不畫；打滿幾場後就會出現。")
+            try:
+                CH32 = ss.champ_ast_rank(league, champs)
+            except Exception:
+                CH32 = pd.DataFrame()
+            reg32 = S["tg"][S["tg"]["season_type"] == "Regular Season"]["game_id"].nunique()
+            lines, chk = sto.assist_duel_lines(INFO32, TM32, CH32, zh, list(T["abbreviation"].head(10)), reg32)
+            insight(lines, where=slot32, check=chk)
+            to_story("冠軍密碼", "train_to_code32")
+            with st.expander("全部球隊：助攻對決的戰績"):
+                A32 = TM32.sort_values("avg_diff", ascending=False)
+                fmt32 = lambda w, g: f"{int(w)}-{int(g - w)}" if g else "—"
+                nice_table(pd.DataFrame({
+                    "球隊": [zh(a) for a in A32["abbreviation"]], "_key": A32["abbreviation"],
+                    "每場多助攻": [f"{v:+.1f}" for v in A32["avg_diff"]],
+                    "第幾": A32["rk_diff"].astype(int),
+                    "助攻較多的戰績": [fmt32(w, g) for w, g in zip(A32["won_w"], A32["won_g"])],
+                    "助攻較少的戰績": [fmt32(w, g) for w, g in zip(A32["lost_w"], A32["lost_g"])]}),
+                    num_cols=("每場多助攻", "第幾"), dot_col="球隊", colors=TEAM_COLORS)
+                st.caption("只算已打完的例行賽；贏對決＝這場助攻比對手多，輸對決＝比對手少，一樣多的比賽不算。戰績是「勝-敗」。")
 
 # ---------- 焦點人物：本季誰最值得看？（2026-11-23 改版新頁）----------
 if PAGE == "焦點人物":
