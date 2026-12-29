@@ -1660,3 +1660,38 @@ def assist_duel_lines(info, teams, champ, zh=lambda a: a, train=None, n_games=No
             "助攻多也可能只是投進得多（進球才有助攻），這裡只描述，不能說傳球造成勝利；每隊每一邊只有十幾場，隊與隊的差別只能當參考"
             + (f"；本季例行賽已打 {n_games} 場。" if n_games else "。"))
     return lines, chk
+
+
+# ===== 12/29 新增：抄截對決（奪冠列車第 33 節）=====
+
+def steal_duel_lines(info, teams, champ, zh=lambda a: a, train=None, n_games=None):
+    """抄截對決（12/29）的發現框文字：全聯盟抄截比對手多時勝率多少、列車前 10 隊誰抄截比對手少還最會贏、誰最會抄截、歷屆冠軍的每場抄截排第幾。
+    info、teams＝season_stats.steal_duel；champ＝season_stats.champ_stl_rank。回傳 (lines, check)。"""
+    if not info or teams is None or teams.empty:
+        return [], None
+    pct = lambda w, g: "—" if not g else f"{w / g * 100:.0f}%"
+    lines = [f"本季例行賽已打完 {info['games']} 場，抄截比對手多的那一隊，勝率是 <b>{pct(info['won_w'], info['won_g'])}</b>"
+             f"（{info['won_w']} 勝 {info['won_g'] - info['won_w']} 敗）；抄截比對手少的那一隊只有 <b>{pct(info['lost_w'], info['lost_g'])}</b>"
+             f"（抄截一樣多的 {info['tie_g'] // 2} 場不算）。"]
+    D = teams[teams["abbreviation"].isin(train)] if train is not None else teams
+    D = D[D["lost_g"] >= 3]
+    if len(D) >= 1:
+        b = D.sort_values(["lost_pct", "lost_g"]).iloc[-1]
+        lines.append(f"列車前 10 隊裡，抄截比對手少時最會贏的是{zh(b['abbreviation'])}"
+                     f"（抄截輸對手 {int(b['lost_g'])} 場贏 {int(b['lost_w'])} 場）；代表這隊不是只靠抄截贏球。")
+    srt = teams.sort_values("avg_diff")
+    lines.append(f"每場抄截比對手多最多的是{zh(srt.iloc[-1]['abbreviation'])}（平均多 {srt.iloc[-1]['avg_diff']:+.1f} 次），"
+                 f"最少的是{zh(srt.iloc[0]['abbreviation'])}（平均 {srt.iloc[0]['avg_diff']:+.1f} 次）。")
+    lines.append("讀法：灰點＝抄截比對手少（輸了對決）時的勝率，紫點＝抄截比對手多（贏了對決）時的勝率；"
+                 "兩點離得越遠，代表這隊越靠抄截贏球（空心點＝其中一邊少於 5 場，只能參考）。")
+    chk = "冠軍故事「防守端」："
+    if champ is not None and len(champ):
+        n5 = int((champ["rk"] <= 5).sum())
+        chk += (f"{len(champ)} 位歷屆冠軍奪冠那季，每場抄截在同一季排名中位數是第 {champ['rk'].median():.0f} 名，"
+                f"其中 {n5} 位排進前 5。")
+    else:
+        chk += "歷年資料暫時讀不到（league_team_seasons 的 stl），先只看本季。"
+    chk += ("但歷年沒有對手的抄截，只能比自己的每場抄截，不能直接比冠軍「贏抄截對決」的場次勝率。"
+            "抄截多也可能只是對手失誤本來就多、或比賽回合數多，這裡只描述，不能說抄截造成勝利；每隊每一邊只有十幾場，隊與隊的差別只能當參考"
+            + (f"；本季例行賽已打 {n_games} 場。" if n_games else "。"))
+    return lines, chk

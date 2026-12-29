@@ -3340,6 +3340,53 @@ if PAGE == "奪冠列車":
                     num_cols=("每場多助攻", "第幾"), dot_col="球隊", colors=TEAM_COLORS)
                 st.caption("只算已打完的例行賽；贏對決＝這場助攻比對手多，輸對決＝比對手少，一樣多的比賽不算。戰績是「勝-敗」。")
 
+        # ===== 33. 抄截對決：誰的抄截比對手多，贏幾成（本季故事 2026-12-29）=====
+        INFO33, TM33 = ss.steal_duel(S["tg"])
+        slot33 = section("33　抄截對決：誰的抄截比對手多，贏幾成",
+                         "每場比賽比「誰的抄截比較多」。上面的長條看全聯盟：抄截比對手多（贏了對決）的那一隊、抄截比對手少（輸了對決）的那一隊，各贏幾成；"
+                         "下面的啞鈴看列車前 10 隊：灰點＝抄截比對手少時的勝率，紫點＝抄截比對手多時的勝率（空心點＝其中一邊少於 5 場，只能參考）。冠軍指數前 10 隊。",
+                         anchor="train33")
+        if not INFO33 or TM33.empty or not (INFO33["won_g"] and INFO33["lost_g"]):
+            st.info("本季還沒有已打完的抄截資料（recap_team_games 的 stl），每天 15:30 更新後就會出現。")
+        else:
+            fig = hbar(["抄截比對手多的隊", "抄截比對手少的隊"],
+                       [INFO33["won_w"] / INFO33["won_g"] * 100, INFO33["lost_w"] / INFO33["lost_g"] * 100],
+                       [ACCENT, SEASON_GREY],
+                       [f"{INFO33['won_w'] / INFO33['won_g']:.0%}｜{INFO33['won_w']} 勝 {INFO33['won_g'] - INFO33['won_w']} 敗",
+                        f"{INFO33['lost_w'] / INFO33['lost_g']:.0%}｜{INFO33['lost_w']} 勝 {INFO33['lost_g'] - INFO33['lost_w']} 敗"],
+                       44 * 2 + 40)
+            st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+            D33 = T[["abbreviation"]].head(10).merge(TM33, on="abbreviation", how="inner")
+            D33 = D33[(D33["won_g"] >= 3) & (D33["lost_g"] >= 3)].sort_values("lost_pct")
+            if len(D33) >= 2:
+                st.caption("列車前 10 隊：抄截比對手少 vs 比對手多的勝率；括號＝（抄截比對手多時的勝-敗｜抄截比對手少時的勝-敗），依「抄截比對手少時的勝率」由小到大排")
+                fig = dumbbell([f"{zh(a)}（{int(ww)}-{int(wg - ww)}｜{int(lw)}-{int(lg - lw)}）"
+                                for a, ww, wg, lw, lg in zip(D33["abbreviation"], D33["won_w"], D33["won_g"], D33["lost_w"], D33["lost_g"])],
+                               list(D33["lost_pct"] * 100), list(D33["won_pct"] * 100), "抄截比對手少", "抄截比對手多",
+                               34 * len(D33) + 70, unit="%", hollow=list((D33["won_g"] < 5) | (D33["lost_g"] < 5)))
+                st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+            else:
+                st.caption("列車前 10 隊裡，抄截比對手多、少各打過 3 場以上的球隊還不到 2 隊，圖先不畫；打滿幾場後就會出現。")
+            try:
+                CH33 = ss.champ_stl_rank(league, champs)
+            except Exception:
+                CH33 = pd.DataFrame()
+            reg33 = S["tg"][S["tg"]["season_type"] == "Regular Season"]["game_id"].nunique()
+            lines, chk = sto.steal_duel_lines(INFO33, TM33, CH33, zh, list(T["abbreviation"].head(10)), reg33)
+            insight(lines, where=slot33, check=chk)
+            to_story("防守端", "train_to_def33")
+            with st.expander("全部球隊：抄截對決的戰績"):
+                A33 = TM33.sort_values("avg_diff", ascending=False)
+                fmt33 = lambda w, g: f"{int(w)}-{int(g - w)}" if g else "—"
+                nice_table(pd.DataFrame({
+                    "球隊": [zh(a) for a in A33["abbreviation"]], "_key": A33["abbreviation"],
+                    "每場多抄截": [f"{v:+.1f}" for v in A33["avg_diff"]],
+                    "第幾": A33["rk_diff"].astype(int),
+                    "抄截較多的戰績": [fmt33(w, g) for w, g in zip(A33["won_w"], A33["won_g"])],
+                    "抄截較少的戰績": [fmt33(w, g) for w, g in zip(A33["lost_w"], A33["lost_g"])]}),
+                    num_cols=("每場多抄截", "第幾"), dot_col="球隊", colors=TEAM_COLORS)
+                st.caption("只算已打完的例行賽；贏對決＝這場抄截比對手多，輸對決＝比對手少，一樣多的比賽不算。戰績是「勝-敗」。")
+
 # ---------- 焦點人物：本季誰最值得看？（2026-11-23 改版新頁）----------
 if PAGE == "焦點人物":
     S = season_data()

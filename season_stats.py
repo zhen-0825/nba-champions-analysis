@@ -2166,3 +2166,30 @@ def champ_ast_rank(league, champs):
     c["team_id"] = pd.to_numeric(c["team_id"], errors="coerce")
     out = d[d["n_teams"] >= 20].merge(c, on=["season", "team_id"])
     return out[["season", "abbreviation", "margin", "rk", "n_teams"]].sort_values("season").reset_index(drop=True)
+
+
+# ===== 12/29 新增：抄截對決（奪冠列車第 33 節）=====
+
+def steal_duel(tg):
+    """抄截對決（12/29）：每場比賽比「誰的抄截比較多」，看每隊抄截比對手多時勝率多少、比對手少時勝率多少（avg_diff 正數＝每場多幾次抄截）。"""
+    return _stat_duel(tg, "stl")
+
+
+def champ_stl_rank(league, champs):
+    """歷屆冠軍奪冠那一季（例行賽）：每場抄截數在同一季 30 隊裡排第幾（1＝最多）。歷年沒有對手抄截，所以只比自己的每場抄截。一位冠軍一列。"""
+    need = ["season", "season_type", "team_id", "stl", "gp"]
+    if league is None or league.empty or champs is None or champs.empty or not set(need) <= set(league.columns):
+        return pd.DataFrame()
+    d = league[league["season_type"] == "Regular Season"][need].copy()
+    for c in need[2:]:
+        d[c] = pd.to_numeric(d[c], errors="coerce")
+    d = d.dropna()
+    d = d[d["gp"] > 0]
+    d["margin"] = d["stl"] / d["gp"]                           # 每場抄截
+    by = d.groupby("season")
+    d["n_teams"] = by["team_id"].transform("size")
+    d["rk"] = by["margin"].rank(ascending=False, method="min")
+    c = champs[["season", "team_id", "abbreviation"]].copy()
+    c["team_id"] = pd.to_numeric(c["team_id"], errors="coerce")
+    out = d[d["n_teams"] >= 20].merge(c, on=["season", "team_id"])
+    return out[["season", "abbreviation", "margin", "rk", "n_teams"]].sort_values("season").reset_index(drop=True)
