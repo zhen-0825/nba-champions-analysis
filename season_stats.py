@@ -2193,3 +2193,30 @@ def champ_stl_rank(league, champs):
     c["team_id"] = pd.to_numeric(c["team_id"], errors="coerce")
     out = d[d["n_teams"] >= 20].merge(c, on=["season", "team_id"])
     return out[["season", "abbreviation", "margin", "rk", "n_teams"]].sort_values("season").reset_index(drop=True)
+
+
+# ===== 12/30 新增：阻攻對決（奪冠列車第 34 節）=====
+
+def block_duel(tg):
+    """阻攻對決（12/30）：每場比賽比「誰的阻攻比較多」，看每隊阻攻比對手多時勝率多少、比對手少時勝率多少（avg_diff 正數＝每場多幾次阻攻）。"""
+    return _stat_duel(tg, "blk")
+
+
+def champ_blk_rank(league, champs):
+    """歷屆冠軍奪冠那一季（例行賽）：每場阻攻數在同一季 30 隊裡排第幾（1＝最多）。歷年沒有對手阻攻，所以只比自己的每場阻攻。一位冠軍一列。"""
+    need = ["season", "season_type", "team_id", "blk", "gp"]
+    if league is None or league.empty or champs is None or champs.empty or not set(need) <= set(league.columns):
+        return pd.DataFrame()
+    d = league[league["season_type"] == "Regular Season"][need].copy()
+    for c in need[2:]:
+        d[c] = pd.to_numeric(d[c], errors="coerce")
+    d = d.dropna()
+    d = d[d["gp"] > 0]
+    d["margin"] = d["blk"] / d["gp"]                           # 每場阻攻
+    by = d.groupby("season")
+    d["n_teams"] = by["team_id"].transform("size")
+    d["rk"] = by["margin"].rank(ascending=False, method="min")
+    c = champs[["season", "team_id", "abbreviation"]].copy()
+    c["team_id"] = pd.to_numeric(c["team_id"], errors="coerce")
+    out = d[d["n_teams"] >= 20].merge(c, on=["season", "team_id"])
+    return out[["season", "abbreviation", "margin", "rk", "n_teams"]].sort_values("season").reset_index(drop=True)

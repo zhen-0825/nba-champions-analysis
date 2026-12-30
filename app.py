@@ -3387,6 +3387,54 @@ if PAGE == "奪冠列車":
                     num_cols=("每場多抄截", "第幾"), dot_col="球隊", colors=TEAM_COLORS)
                 st.caption("只算已打完的例行賽；贏對決＝這場抄截比對手多，輸對決＝比對手少，一樣多的比賽不算。戰績是「勝-敗」。")
 
+
+        # ===== 34. 阻攻對決：誰的阻攻比對手多，贏幾成（本季故事 2026-12-30）=====
+        INFO34, TM34 = ss.block_duel(S["tg"])
+        slot34 = section("34　阻攻對決：誰的阻攻比對手多，贏幾成",
+                         "每場比賽比「誰的阻攻比較多」。上面的長條看全聯盟：阻攻比對手多（贏了對決）的那一隊、阻攻比對手少（輸了對決）的那一隊，各贏幾成；"
+                         "下面的啞鈴看列車前 10 隊：灰點＝阻攻比對手少時的勝率，紫點＝阻攻比對手多時的勝率（空心點＝其中一邊少於 5 場，只能參考）。冠軍指數前 10 隊。",
+                         anchor="train34")
+        if not INFO34 or TM34.empty or not (INFO34["won_g"] and INFO34["lost_g"]):
+            st.info("本季還沒有已打完的阻攻資料（recap_team_games 的 blk），每天 15:30 更新後就會出現。")
+        else:
+            fig = hbar(["阻攻比對手多的隊", "阻攻比對手少的隊"],
+                       [INFO34["won_w"] / INFO34["won_g"] * 100, INFO34["lost_w"] / INFO34["lost_g"] * 100],
+                       [ACCENT, SEASON_GREY],
+                       [f"{INFO34['won_w'] / INFO34['won_g']:.0%}｜{INFO34['won_w']} 勝 {INFO34['won_g'] - INFO34['won_w']} 敗",
+                        f"{INFO34['lost_w'] / INFO34['lost_g']:.0%}｜{INFO34['lost_w']} 勝 {INFO34['lost_g'] - INFO34['lost_w']} 敗"],
+                       44 * 2 + 40)
+            st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+            D34 = T[["abbreviation"]].head(10).merge(TM34, on="abbreviation", how="inner")
+            D34 = D34[(D34["won_g"] >= 3) & (D34["lost_g"] >= 3)].sort_values("lost_pct")
+            if len(D34) >= 2:
+                st.caption("列車前 10 隊：阻攻比對手少 vs 比對手多的勝率；括號＝（阻攻比對手多時的勝-敗｜阻攻比對手少時的勝-敗），依「阻攻比對手少時的勝率」由小到大排")
+                fig = dumbbell([f"{zh(a)}（{int(ww)}-{int(wg - ww)}｜{int(lw)}-{int(lg - lw)}）"
+                                for a, ww, wg, lw, lg in zip(D34["abbreviation"], D34["won_w"], D34["won_g"], D34["lost_w"], D34["lost_g"])],
+                               list(D34["lost_pct"] * 100), list(D34["won_pct"] * 100), "阻攻比對手少", "阻攻比對手多",
+                               34 * len(D34) + 70, unit="%", hollow=list((D34["won_g"] < 5) | (D34["lost_g"] < 5)))
+                st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+            else:
+                st.caption("列車前 10 隊裡，阻攻比對手多、少各打過 3 場以上的球隊還不到 2 隊，圖先不畫；打滿幾場後就會出現。")
+            try:
+                CH34 = ss.champ_blk_rank(league, champs)
+            except Exception:
+                CH34 = pd.DataFrame()
+            reg34 = S["tg"][S["tg"]["season_type"] == "Regular Season"]["game_id"].nunique()
+            lines, chk = sto.block_duel_lines(INFO34, TM34, CH34, zh, list(T["abbreviation"].head(10)), reg34)
+            insight(lines, where=slot34, check=chk)
+            to_story("防守端", "train_to_def34")
+            with st.expander("全部球隊：阻攻對決的戰績"):
+                A34 = TM34.sort_values("avg_diff", ascending=False)
+                fmt34 = lambda w, g: f"{int(w)}-{int(g - w)}" if g else "—"
+                nice_table(pd.DataFrame({
+                    "球隊": [zh(a) for a in A34["abbreviation"]], "_key": A34["abbreviation"],
+                    "每場多阻攻": [f"{v:+.1f}" for v in A34["avg_diff"]],
+                    "第幾": A34["rk_diff"].astype(int),
+                    "阻攻較多的戰績": [fmt34(w, g) for w, g in zip(A34["won_w"], A34["won_g"])],
+                    "阻攻較少的戰績": [fmt34(w, g) for w, g in zip(A34["lost_w"], A34["lost_g"])]}),
+                    num_cols=("每場多阻攻", "第幾"), dot_col="球隊", colors=TEAM_COLORS)
+                st.caption("只算已打完的例行賽；贏對決＝這場阻攻比對手多，輸對決＝比對手少，一樣多的比賽不算。戰績是「勝-敗」。")
+
 # ---------- 焦點人物：本季誰最值得看？（2026-11-23 改版新頁）----------
 if PAGE == "焦點人物":
     S = season_data()
