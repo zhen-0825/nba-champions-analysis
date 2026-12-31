@@ -3435,6 +3435,47 @@ if PAGE == "奪冠列車":
                     num_cols=("每場多阻攻", "第幾"), dot_col="球隊", colors=TEAM_COLORS)
                 st.caption("只算已打完的例行賽；贏對決＝這場阻攻比對手多，輸對決＝比對手少，一樣多的比賽不算。戰績是「勝-敗」。")
 
+        # ===== 35. 車頭之爭：兩隊的六角輪廓疊在一起（本季故事 2026-12-31）=====
+        slot35 = section("35　車頭之爭：冠軍指數前兩名，差在哪一角",
+                         "紫色＝左邊選的隊，深灰＝右邊選的隊，灰色虛線＝歷屆冠軍平均；外圈＝這一項聯盟最好，中間圈＝聯盟中間。"
+                         "下面的長條是兩隊在六項的差距：往右＝紫色隊比較強，往左＝深灰隊比較強。預設是冠軍指數第 1、第 2 名。",
+                         anchor="train35")
+        if len(T) < 2:
+            st.info("本季球隊還不到 2 隊，沒辦法比較；每天 15:30 更新後就會出現。")
+        else:
+            t35 = list(T["abbreviation"])
+            fmt35 = lambda a: f"{zh(a)}（冠軍指數 {T.set_index('abbreviation').loc[a, 'champ_idx']:.0f}）"
+            c35a, c35b = st.columns(2)
+            with c35a:
+                a35 = st.selectbox("紫色：選一支球隊", t35, index=0, key="train_h2h_a", format_func=fmt35)
+            with c35b:
+                b35 = st.selectbox("深灰：選另一支球隊", t35, index=1, key="train_h2h_b", format_func=fmt35)
+            H35 = ss.head_to_head(T, a35, b35, S["champ_avg"])
+            if a35 == b35:
+                st.info("左右選到同一支球隊了，請選兩支不同的球隊來比。")
+            elif H35.empty:
+                st.info("這兩隊的六項數據還不完整，暫時沒辦法比較。")
+            else:
+                tr35 = [(zh(a35), list(H35["pa"]), ACCENT, "solid", True),
+                        (zh(b35), list(H35["pb"]), "#4b4560", "solid", False),
+                        ("歷屆冠軍平均", [S["champ_avg"][f"p_{c}"] for c in H35["col"]], CHAMP_LINE, "dash", False)]
+                st.plotly_chart(radar(tr35, 400, axes=list(H35["axis"])), width="stretch", config={"displayModeBar": False})
+                rk35 = lambda v: "—" if pd.isna(v) else f"第 {int(v)} 名"
+                fig = hbar(list(H35["axis"]), list(H35["diff"]),
+                           [ACCENT if d >= 0 else "#4b4560" for d in H35["diff"]],
+                           [f"{d:+.0f}｜{zh(a35)}{rk35(ka)}、{zh(b35)}{rk35(kb)}"
+                            for d, ka, kb in zip(H35["diff"], H35["ka"], H35["kb"])],
+                           44 * len(H35) + 40, zero=True)
+                fig.update_layout(margin=dict(l=8, r=150, t=32, b=8))
+                st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+                st.caption("長條＝兩隊「贏過聯盟幾 % 球隊」的差（百分等級差）；右邊寫的是兩隊各自在聯盟的名次。")
+                T35 = T.set_index("abbreviation")
+                net35 = {a: (T35.loc[a, "net_rating"], T35.loc[a, "rk_net_rating"]) for a in (a35, b35)}
+                reg35 = S["tg"][S["tg"]["season_type"] == "Regular Season"]["game_id"].nunique()
+                lines, chk = sto.head_to_head_lines(H35, a35, b35, zh, net35, CP["rk_net_rating"].dropna(), reg35)
+                insight(lines, where=slot35, check=chk)
+                to_story("冠軍密碼", "train_to_code35")
+
 # ---------- 焦點人物：本季誰最值得看？（2026-11-23 改版新頁）----------
 if PAGE == "焦點人物":
     S = season_data()

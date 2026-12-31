@@ -1730,3 +1730,44 @@ def block_duel_lines(info, teams, champ, zh=lambda a: a, train=None, n_games=Non
             "阻攻多也可能只是對手投籃出手本來就多、或比賽回合數多，這裡只描述，不能說阻攻造成勝利；每隊每一邊只有十幾場，隊與隊的差別只能當參考"
             + (f"；本季例行賽已打 {n_games} 場。" if n_games else "。"))
     return lines, chk
+
+
+def head_to_head_lines(h, a, b, zh=lambda x: x, net=None, champ_rk=None, n_games=None):
+    """車頭之爭（12/31）的發現框文字：兩隊六角輪廓誰贏幾項、領先最多與落後最多的是哪一項、各自離歷屆冠軍平均明顯落後幾項、淨效率各排第幾、歷屆冠軍淨效率排名中位數。
+    h＝season_stats.head_to_head；net＝{隊伍縮寫: (淨效率, 聯盟名次)}；champ_rk＝歷屆冠軍淨效率排名的 Series。回傳 (lines, check)。"""
+    if h is None or h.empty:
+        return [], None
+    na, nb = zh(a), zh(b)
+    win_a, win_b = int((h["diff"] > 0).sum()), int((h["diff"] < 0).sum())
+    lead, trail = h.sort_values("diff").iloc[-1], h.sort_values("diff").iloc[0]
+    rk = lambda v: "—" if pd.isna(v) else f"第 {int(v)} 名"
+    if win_a == win_b:
+        first = f"{na}和{nb}的六角輪廓各贏 {win_a} 項，勢均力敵。"
+    else:
+        w, wn, ln = (na, win_a, win_b) if win_a > win_b else (nb, win_b, win_a)
+        first = f"六項裡{w}贏 {wn} 項、輸 {ln} 項，輪廓比較強。"
+    lines = [first]
+    if lead["diff"] > 0:
+        lines.append(f"{na}領先最多的是<b>{lead['axis']}</b>（聯盟{rk(lead['ka'])} vs {nb}{rk(lead['kb'])}，"
+                     f"百分等級差 {lead['diff']:+.0f}）。")
+    if trail["diff"] < 0:
+        lines.append(f"{nb}領先最多的是<b>{trail['axis']}</b>（聯盟{rk(trail['kb'])} vs {na}{rk(trail['ka'])}，"
+                     f"百分等級差 {-trail['diff']:+.0f}）。")
+    if h["champ"].notna().any():
+        def lack(col):
+            m = h[h["champ"].notna() & (h[col] < h["champ"] - 10)]
+            return "、".join(m["axis"]) if len(m) else "沒有"
+        lines.append(f"和歷屆冠軍平均比（落後 10 個百分等級以上算明顯落後）：{na}落後的是{lack('pa')}；{nb}落後的是{lack('pb')}。")
+    if net and a in net and b in net:
+        lines.append(f"淨效率：{na} {net[a][0]:+.1f}（聯盟{rk(net[a][1])}）、{nb} {net[b][0]:+.1f}（聯盟{rk(net[b][1])}）。")
+    lines.append("讀法：外圈＝這一項聯盟最好、中間圈＝聯盟中間；紫色是左邊選的隊，深灰是右邊選的隊，灰色虛線是歷屆冠軍平均。"
+                 "下面的長條＝兩隊百分等級的差，往右＝紫色隊比較強、往左＝深灰隊比較強。")
+    chk = "冠軍故事「冠軍密碼」："
+    if champ_rk is not None and len(champ_rk):
+        chk += f"歷屆冠軍奪冠那季，淨效率在聯盟的排名中位數是第 {champ_rk.median():.0f} 名（{len(champ_rk)} 位冠軍），；「冠軍密碼」Q1 就是在檢查它是不是冠軍最一致的特徵。"
+    else:
+        chk += "歷年資料暫時讀不到，先只看本季。"
+    chk += ("這裡比的是例行賽的六項輪廓（百分等級＝贏過聯盟幾 % 的球隊），不是預測兩隊誰會贏；"
+            "百分等級的差距不等於實際數字的差距，只能看大小方向"
+            + (f"；本季例行賽已打 {n_games} 場。" if n_games else "。"))
+    return lines, chk

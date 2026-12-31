@@ -2220,3 +2220,27 @@ def champ_blk_rank(league, champs):
     c["team_id"] = pd.to_numeric(c["team_id"], errors="coerce")
     out = d[d["n_teams"] >= 20].merge(c, on=["season", "team_id"])
     return out[["season", "abbreviation", "margin", "rk", "n_teams"]].sort_values("season").reset_index(drop=True)
+
+
+# ===== 12/31 新增：車頭之爭（奪冠列車第 35 節）=====
+
+def head_to_head(t, a, b, champ_avg=None):
+    """兩隊對照（12/31）：把兩支球隊的六角輪廓逐項攤開，每項列出各自的聯盟百分等級 pa、pb、聯盟名次 ka、kb、差距 diff（a 減 b，正數＝a 比較強）和歷屆冠軍平均 champ；找不到球隊或兩隊相同就回傳空表。"""
+    if t is None or t.empty or "abbreviation" not in t or a == b:
+        return pd.DataFrame()
+    idx = t.drop_duplicates("abbreviation").set_index("abbreviation")
+    if a not in idx.index or b not in idx.index:
+        return pd.DataFrame()
+    ra, rb = idx.loc[a], idx.loc[b]
+    rows = []
+    for name, col, _ in TEAM_AXES:
+        pa, pb = pd.to_numeric(ra.get(f"p_{col}"), errors="coerce"), pd.to_numeric(rb.get(f"p_{col}"), errors="coerce")
+        if pd.isna(pa) or pd.isna(pb):
+            continue
+        ch = np.nan
+        if champ_avg is not None and f"p_{col}" in champ_avg:
+            ch = pd.to_numeric(champ_avg[f"p_{col}"], errors="coerce")
+        rows.append({"axis": name, "col": col, "pa": float(pa), "pb": float(pb),
+                     "ka": ra.get(f"rk_{col}"), "kb": rb.get(f"rk_{col}"),
+                     "diff": float(pa - pb), "champ": ch})
+    return pd.DataFrame(rows)
