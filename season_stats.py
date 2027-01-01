@@ -2244,3 +2244,51 @@ def head_to_head(t, a, b, champ_avg=None):
                      "ka": ra.get(f"rk_{col}"), "kb": rb.get(f"rk_{col}"),
                      "diff": float(pa - pb), "champ": ch})
     return pd.DataFrame(rows)
+
+
+# ===== 2027-01-01 新增：起伏（奪冠列車第 36 節）=====
+
+def margin_swings(tg, min_games=5):
+    """起伏（1/01）：每隊本季例行賽「每場淨勝分」的平均和起伏（標準差，越小＝每場結果越接近、越穩）。
+    打不到 min_games 場的球隊不算；rk_sd＝起伏第幾小（1＝最穩），rk_avg＝平均淨勝分第幾高（1＝最強）。"""
+    if tg is None or tg.empty or not {"pts", "opp_pts", "abbreviation"} <= set(tg.columns):
+        return pd.DataFrame()
+    d = tg[tg["season_type"] == "Regular Season"] if "season_type" in tg else tg
+    d = d.dropna(subset=["wl"]).copy() if "wl" in d else d.copy()
+    d["pts"] = pd.to_numeric(d["pts"], errors="coerce")
+    d["opp_pts"] = pd.to_numeric(d["opp_pts"], errors="coerce")
+    d = d.dropna(subset=["pts", "opp_pts"])
+    if d.empty:
+        return pd.DataFrame()
+    d["margin"] = d["pts"] - d["opp_pts"]
+    out = d.groupby("abbreviation")["margin"].agg(g="size", avg="mean", sd="std", best="max", worst="min").reset_index()
+    out = out[(out["g"] >= min_games) & out["sd"].notna()].copy()
+    if out.empty:
+        return out
+    out["rk_sd"] = out["sd"].rank(method="min")                       # 1＝起伏最小（最穩）
+    out["rk_avg"] = out["avg"].rank(ascending=False, method="min")    # 1＝平均淨勝分最高
+    return out.sort_values("sd").reset_index(drop=True)
+
+
+def champ_margin_swings(mv, champs):
+    """歷屆冠軍奪冠那季（例行賽）每場淨勝分的起伏；另外算「其他強隊」（勝率六成以上、沒奪冠）和全聯盟的中位數當對照。
+    mv＝team_volatility_mv（docs/sql/2027-01-01_球隊起伏.sql 建立）。回傳 (每位冠軍一列的表, 三組中位數 dict)；讀不到時回傳空表和空 dict。"""
+    need = {"team_id", "season", "season_type", "games", "w", "avg_margin", "sd_margin"}
+    if mv is None or mv.empty or champs is None or champs.empty or not need <= set(mv.columns):
+        return pd.DataFrame(), {}
+    d = mv[mv["season_type"] == "Regular Season"].copy()
+    for c in ["team_id", "games", "w", "avg_margin", "sd_margin"]:
+        d[c] = pd.to_numeric(d[c], errors="coerce")
+    d = d[(d["games"] >= 40)].dropna(subset=["sd_margin"])            # 本季還沒打完、或資料不完整的不算
+    if d.empty:
+        return pd.DataFrame(), {}
+    c = champs[["season", "team_id"]].copy()
+    c["team_id"] = pd.to_numeric(c["team_id"], errors="coerce")
+    d = d.merge(c.assign(champ=True), on=["season", "team_id"], how="left")
+    d["champ"] = d["champ"].fillna(False).astype(bool)
+    d["pct"] = d["w"] / d["games"]
+    d["grp"] = np.where(d["champ"], "冠軍", np.where(d["pct"] >= 0.6, "其他強隊", "其他球隊"))
+    med = {k: float(v) for k, v in d.groupby("grp")["sd_margin"].median().items()}
+    med["全聯盟"] = float(d["sd_margin"].median())
+    ch = d[d["champ"]].sort_values("season").reset_index(drop=True)
+    return ch, med

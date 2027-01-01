@@ -1771,3 +1771,37 @@ def head_to_head_lines(h, a, b, zh=lambda x: x, net=None, champ_rk=None, n_games
             "百分等級的差距不等於實際數字的差距，只能看大小方向"
             + (f"；本季例行賽已打 {n_games} 場。" if n_games else "。"))
     return lines, chk
+
+
+# ===== 2027-01-01 新增：起伏（奪冠列車第 36 節）=====
+
+def margin_swing_lines(M, top, CV, med, zh=lambda a: a, n_games=None):
+    """起伏（1/01）的發現框文字：全聯盟誰最穩、誰最大起大落，列車前 10 隊裡誰「又強又穩」，
+    以及有幾隊比歷屆冠軍的中位數更穩。M＝ss.margin_swings；top＝列車前 10 隊縮寫；CV／med＝ss.champ_margin_swings 的結果（沒建 SQL 時是空的）。
+    回傳 (lines, check)。"""
+    if M is None or M.empty:
+        return ["本季還沒有夠多的已打完例行賽。"], None
+    steady, wild = M.iloc[0], M.iloc[-1]
+    lines = [f"本季每場結果最穩的是{zh(steady['abbreviation'])}：每場淨勝分的起伏只有 {steady['sd']:.1f} 分（平均 {steady['avg']:+.1f}）；"
+             f"最大起大落的是{zh(wild['abbreviation'])}，起伏 {wild['sd']:.1f} 分（最大贏 {wild['best']:.0f}、最慘輸 {-wild['worst']:.0f}）。"]
+    T = M[M["abbreviation"].isin(top)]
+    good = T[(T["avg"] > 0) & (T["rk_sd"] <= max(1, len(M) // 2))]          # 平均有贏球、起伏又在聯盟前一半
+    if len(good):
+        lines.append(f"列車前 10 隊裡，又強又穩（平均淨勝分是正的、起伏排前一半）的有 {len(good)} 隊："
+                     + "、".join(f"{zh(a)}（第 {int(r)} 穩）" for a, r in zip(good["abbreviation"], good["rk_sd"])) + "。")
+    elif len(T):
+        lines.append("列車前 10 隊裡，目前沒有隊伍同時做到「平均淨勝分是正的」和「起伏排聯盟前一半」。")
+    if med.get("冠軍") is not None:
+        cm = med["冠軍"]
+        ok = T[T["sd"] <= cm]
+        lines.append(f"歷屆冠軍奪冠那季，每場淨勝分的起伏中位數是 {cm:.1f} 分；列車前 10 隊有 {len(ok)} 隊比這個更穩"
+                     + (f"：{'、'.join(zh(a) for a in ok['abbreviation'])}。" if len(ok) else "。"))
+        rows = [f"{k} {med[k]:.1f} 分" for k in ("其他強隊", "其他球隊", "全聯盟") if k in med]
+        chk = (f"歷屆 {len(CV)} 位冠軍奪冠那季，每場淨勝分起伏的中位數 {cm:.1f} 分；" + "、".join(rows) + "。"
+               "起伏小不等於比較強：一支每場都小輸的球隊也很穩，所以這裡只是「又強又穩」的參考，不是預測。"
+               "冠軍故事「得分穩定度」比的是冠軍頭號球星（個人）每場得分的起伏，不是整支球隊；"
+               + f"本季每隊才打二十幾場，一兩場大勝或大敗就會改變排名" + (f"（例行賽已打 {n_games} 場）。" if n_games else "。"))
+    else:
+        chk = ("歷屆冠軍的對照需要先在 Supabase 執行 docs/sql/2027-01-01_球隊起伏.sql（建立 team_volatility_mv），"
+               "執行後重新整理網頁就會出現；冠軍故事「得分穩定度」比的是冠軍頭號球星個人的起伏，不是整支球隊。")
+    return lines, chk

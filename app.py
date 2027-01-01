@@ -3476,6 +3476,63 @@ if PAGE == "奪冠列車":
                 insight(lines, where=slot35, check=chk)
                 to_story("冠軍密碼", "train_to_code35")
 
+        # ===== 36. 起伏：每場淨勝分的起伏（本季故事 2027-01-01）=====
+        @st.cache_data(ttl=3600, show_spinner="讀取球隊起伏彙總表中…")
+        def _read_volatility_mv():
+            """讀 team_volatility_mv（docs/sql/2027-01-01_球隊起伏.sql 建立）；表不存在時會丟出錯誤，由下面接住"""
+            return fetch_all("team_volatility_mv", ["team_id", "season", "season_type"])
+
+        M36 = ss.margin_swings(S["tg"])
+        slot36 = section("36　起伏：每場結果最穩的是誰，誰大起大落",
+                         "每一場比賽的淨勝分（自己得分 − 對手得分）不會每場一樣，「起伏」就是它上上下下的幅度（標準差）：越短＝每場結果越接近、越穩。"
+                         "紫色＝比歷屆冠軍的中位數更穩，灰色＝起伏比較大；灰色虛線＝歷屆冠軍中位數。冠軍指數前 10 隊。",
+                         anchor="train36")
+        if M36.empty:
+            st.info("本季的比賽還沒有得分資料或場數不夠（recap_team_games 的 pts、opp_pts，每隊至少 5 場），每天 15:30 更新後就會出現。")
+        else:
+            try:
+                CV36, MED36 = ss.champ_margin_swings(_read_volatility_mv(), champs)
+            except Exception as e:
+                CV36, MED36 = pd.DataFrame(), {}
+                VIEW_ERRORS["team_volatility_mv"] = f"{type(e).__name__}: {e}"[:300]
+            cm36 = MED36.get("冠軍")
+            D36 = T[["abbreviation"]].head(10).merge(M36, on="abbreviation", how="inner").sort_values("sd")
+            if D36.empty:
+                st.info("列車前 10 隊的比賽場數還不夠，圖先不畫；下面的表可以看有資料的球隊。")
+            else:
+                colors36 = [ACCENT if (cm36 is not None and v <= cm36) else "#b8b2c6" for v in D36["sd"]]
+                fig = hbar([zh(a) for a in D36["abbreviation"]], list(D36["sd"]), colors36,
+                           [f"{v:.1f} 分｜平均 {av:+.1f}｜30 隊第 {int(r)} 穩" for v, av, r in zip(D36["sd"], D36["avg"], D36["rk_sd"])],
+                           44 * len(D36) + 60, xtitle="每場淨勝分的起伏（分）")
+                if cm36 is not None:
+                    longest = max(len(t) for t in fig.data[0].text)
+                    x_hi = max(float(D36["sd"].max()), cm36, 1)
+                    fig.update_xaxes(range=[0, x_hi * (1 + 0.03 * longest)])
+                    fig.add_vline(x=cm36, line=dict(color=MUTED, width=1.5, dash="dash"),
+                                  annotation_text=f"歷屆冠軍 {cm36:.1f} 分", annotation_position="top",
+                                  annotation_font=dict(size=12, color=INK_2))
+                    fig.update_layout(margin=dict(t=32))      # 虛線上的字放在圖的上方，要留空間才不會被切掉
+                st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+                st.caption("由最穩排到最起伏；「平均」＝每場平均淨勝分，「第幾穩」＝全聯盟裡起伏第幾小。起伏小不等於強，要搭配「平均」一起看。")
+            reg36 = S["tg"][S["tg"]["season_type"] == "Regular Season"]["game_id"].nunique()
+            lines, chk = sto.margin_swing_lines(M36, list(T["abbreviation"].head(10)), CV36, MED36, zh=zh, n_games=reg36)
+            if cm36 is None and VIEW_ERRORS.get("team_volatility_mv"):
+                chk += "（讀取時的錯誤訊息：" + VIEW_ERRORS["team_volatility_mv"] + "）"
+            insight(lines, where=slot36, check=chk)
+            to_story("得分穩定度", "train_to_stab36")
+            with st.expander("全部球隊：每場淨勝分的平均與起伏"):
+                A36 = M36.sort_values("sd")
+                nice_table(pd.DataFrame({
+                    "球隊": [zh(a) for a in A36["abbreviation"]], "_key": A36["abbreviation"],
+                    "第幾穩": A36["rk_sd"].astype(int),
+                    "起伏（分）": [f"{v:.1f}" for v in A36["sd"]],
+                    "平均淨勝分": [f"{v:+.1f}" for v in A36["avg"]],
+                    "最大贏": A36["best"].astype(int), "最慘輸": (-A36["worst"]).astype(int),
+                    "場數": A36["g"].astype(int)}),
+                    num_cols=("第幾穩", "起伏（分）", "平均淨勝分", "最大贏", "最慘輸", "場數"),
+                    dot_col="球隊", colors=TEAM_COLORS)
+                st.caption("只算已打完的例行賽；起伏＝每場淨勝分的標準差（樣本標準差）。最大贏、最慘輸是單場的分差。")
+
 # ---------- 焦點人物：本季誰最值得看？（2026-11-23 改版新頁）----------
 if PAGE == "焦點人物":
     S = season_data()
