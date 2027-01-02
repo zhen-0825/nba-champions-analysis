@@ -1805,3 +1805,28 @@ def margin_swing_lines(M, top, CV, med, zh=lambda a: a, n_games=None):
         chk = ("歷屆冠軍的對照需要先在 Supabase 執行 docs/sql/2027-01-01_球隊起伏.sql（建立 team_volatility_mv），"
                "執行後重新整理網頁就會出現；冠軍故事「得分穩定度」比的是冠軍頭號球星個人的起伏，不是整支球隊。")
     return lines, chk
+
+
+def scoring_spread_lines(M, top, CH, med, zh=lambda a: a, n_games=None):
+    """得分靠幾個人（1/02）的發現框文字：全聯盟誰最靠一個人、誰最分散，列車前 10 隊有幾隊比歷屆冠軍中位數更分散。
+    M＝ss.scoring_spread；top＝列車前 10 隊縮寫；CH／med＝ss.champ_scoring_spread 的結果（沒資料時是空的）。回傳 (lines, check)。"""
+    if M is None or M.empty:
+        return ["本季還沒有夠多的已打完例行賽。"], None
+    spread, solo = M.iloc[0], M.iloc[-1]
+    lines = [f"本季得分最分散的是{zh(spread['abbreviation'])}：前 3 人只佔 {spread['top3']:.0%}，有效得分人數 {spread['eff_n']:.1f}；"
+             f"最靠少數人的是{zh(solo['abbreviation'])}：{solo['star']} 一人就佔 {solo['s1']:.0%}，前 3 人佔 {solo['top3']:.0%}（有效得分人數 {solo['eff_n']:.1f}）。"]
+    T = M[M["abbreviation"].isin(top)]
+    cm = med.get("冠軍_eff")
+    if cm is not None and len(T):
+        ok = T[T["eff_n"] >= cm]
+        lines.append(f"歷屆冠軍奪冠那季，有效得分人數的中位數是 {cm:.1f} 人；列車前 10 隊有 {len(ok)} 隊比這個更分散"
+                     + (f"：{'、'.join(zh(a) for a in ok['abbreviation'])}。" if len(ok) else "。"))
+        others = [f"{k} {med[k + '_eff']:.1f} 人" for k in ("其他球隊",) if (k + "_eff") in med]
+        chk = (f"歷屆 {len(CH)} 位冠軍奪冠那季（例行賽）有效得分人數的中位數 {cm:.1f} 人、前 3 人佔 {med.get('冠軍_top3', float('nan')):.0%}；"
+               + "、".join(others) + "。和冠軍故事「陣容深度」同一種算法。"
+               "分散不代表比較強：冠軍故事「陣容深度」問的就是得分越分散的隊會不會越會贏（它的假設是不一定）；"
+               + "本季每隊才打二十幾場，球員受傷或交易就會改變佔比" + (f"（例行賽已打 {n_games} 場）。" if n_games else "。"))
+    else:
+        chk = ("歷屆冠軍的對照要有球員逐場資料（player_game_stats）；目前讀不到，先只顯示本季。"
+               "冠軍故事「陣容深度」有完整的歷屆比較。")
+    return lines, chk

@@ -2292,3 +2292,67 @@ def champ_margin_swings(mv, champs):
     med["全聯盟"] = float(d["sd_margin"].median())
     ch = d[d["champ"]].sort_values("season").reset_index(drop=True)
     return ch, med
+
+
+def scoring_spread(pg, min_games=5):
+    """得分靠幾個人（1/02）：每隊本季例行賽，頭號得分手和前 3 人各佔全隊得分幾成，以及「有效得分人數」
+    （1 ÷ 每個人得分佔比的平方和；像「幾個人平分得分」，越大＝越分散）。和冠軍故事「陣容深度」同一種算法。
+    球隊打不到 min_games 場的不算；rk_eff＝分散程度第幾名（1＝最分散）。"""
+    if pg is None or pg.empty or not {"abbreviation", "player_id", "pts", "game_id"} <= set(pg.columns):
+        return pd.DataFrame()
+    d = _num(pg, ["pts"])
+    d = d[d["season_type"] == "Regular Season"] if "season_type" in d else d
+    d = d.dropna(subset=["pts", "abbreviation"])
+    if d.empty:
+        return pd.DataFrame()
+    team_g = d.groupby("abbreviation")["game_id"].nunique().rename("g")
+    pp = d.groupby(["abbreviation", "player_id"]).agg(player_name=("player_name", "last"), pts=("pts", "sum")).reset_index()
+    pp["team_pts"] = pp.groupby("abbreviation")["pts"].transform("sum")
+    pp = pp[pp["team_pts"] > 0].copy()
+    if pp.empty:
+        return pd.DataFrame()
+    pp["share"] = pp["pts"] / pp["team_pts"]
+    pp["rk"] = pp.groupby("abbreviation")["pts"].rank(ascending=False, method="first")
+    eff = pp.groupby("abbreviation")["share"].apply(lambda s: 1 / (s ** 2).sum()).rename("eff_n")
+    top3 = pp[pp["rk"] <= 3].groupby("abbreviation")["share"].sum().rename("top3")
+    star = pp[pp["rk"] == 1].set_index("abbreviation")[["player_name", "share"]].rename(columns={"share": "s1", "player_name": "star"})
+    out = pd.concat([team_g, eff, top3, star], axis=1, join="inner").reset_index()
+    out = out[out["g"] >= min_games].copy()
+    if out.empty:
+        return out
+    out["rk_eff"] = out["eff_n"].rank(ascending=False, method="min")     # 1＝得分最分散
+    return out.sort_values("eff_n", ascending=False).reset_index(drop=True)
+
+
+def champ_scoring_spread(players, champs):
+    """歷屆冠軍奪冠那季（例行賽）的得分分散程度（有效得分人數、前 3 人佔比），另外算「其他球隊」的中位數當對照。
+    players＝player_raw（player_game_stats 加總後，一人一隊一季一種比賽一列）；champs＝冠軍表。
+    回傳 (冠軍逐季表, 中位數 dict)；沒資料回傳空表和空 dict。"""
+    need = {"season", "season_type", "team_id", "pts", "abbreviation"}
+    if players is None or players.empty or champs is None or champs.empty or not need <= set(players.columns):
+        return pd.DataFrame(), {}
+    d = _num(players, ["pts", "team_id"])
+    d = d[(d["season_type"] == "Regular Season") & d["pts"].notna() & d["team_id"].notna()].copy()
+    keys = ["season", "team_id"]
+    d["team_pts"] = d.groupby(keys)["pts"].transform("sum")
+    d = d[d["team_pts"] > 0].copy()
+    if d.empty:
+        return pd.DataFrame(), {}
+    d["share"] = d["pts"] / d["team_pts"]
+    d["rk"] = d.groupby(keys)["pts"].rank(ascending=False, method="first")
+    g = d.groupby(keys).agg(eff_n=("share", lambda s: 1 / (s ** 2).sum()), abbreviation=("abbreviation", "first")).reset_index()
+    g = g.merge(d[d["rk"] <= 3].groupby(keys)["share"].sum().rename("top3").reset_index(), on=keys, how="left")
+    c = champs[["season", "team_id"]].copy()
+    c["team_id"] = pd.to_numeric(c["team_id"], errors="coerce")
+    g = g.merge(c.assign(champ=True), on=keys, how="left")
+    g["champ"] = g["champ"].fillna(False).astype(bool)
+    g = g[g["season"].isin(set(c["season"]))]                      # 只比有冠軍的球季（本季還沒有冠軍）
+    if not g["champ"].any():
+        return pd.DataFrame(), {}
+    med = {}
+    for name, sub in (("冠軍", g[g["champ"]]), ("其他球隊", g[~g["champ"]])):
+        if len(sub):
+            med[name + "_eff"] = float(sub["eff_n"].median())
+            med[name + "_top3"] = float(sub["top3"].median())
+    ch = g[g["champ"]].sort_values("season").reset_index(drop=True)
+    return ch, med

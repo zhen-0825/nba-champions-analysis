@@ -3533,6 +3533,55 @@ if PAGE == "奪冠列車":
                     dot_col="球隊", colors=TEAM_COLORS)
                 st.caption("只算已打完的例行賽；起伏＝每場淨勝分的標準差（樣本標準差）。最大贏、最慘輸是單場的分差。")
 
+        # ===== 37. 得分靠幾個人：全隊得分的分散程度（本季故事 2027-01-02）=====
+        D37 = ss.scoring_spread(S["pg"])
+        slot37 = section("37　得分靠幾個人：靠一位球星，還是大家一起拿分",
+                         "每隊的得分可以靠一位球星扛，也可以很多人一起拿。「有效得分人數」像「幾個人平分全隊得分」：越長＝越分散。"
+                         "紫色＝比歷屆冠軍的中位數更分散，灰色＝更靠少數人；灰色虛線＝歷屆冠軍中位數。冠軍指數前 10 隊。",
+                         anchor="train37")
+        if D37.empty:
+            st.info("本季的球員逐場資料還不夠（recap_player_games，每隊至少 5 場），每天 15:30 更新後就會出現。")
+        else:
+            try:
+                CH37, MED37 = ss.champ_scoring_spread(player_raw, champs)
+            except Exception as e:
+                CH37, MED37 = pd.DataFrame(), {}
+            cm37 = MED37.get("冠軍_eff")
+            E37 = T[["abbreviation"]].head(10).merge(D37, on="abbreviation", how="inner").sort_values("eff_n", ascending=False)
+            if E37.empty:
+                st.info("列車前 10 隊的球員資料還不夠，圖先不畫；下面的表可以看有資料的球隊。")
+            else:
+                colors37 = [ACCENT if (cm37 is not None and v >= cm37) else "#b8b2c6" for v in E37["eff_n"]]
+                fig = hbar([zh(a) for a in E37["abbreviation"]], list(E37["eff_n"]), colors37,
+                           [f"{v:.1f} 人｜前 3 人佔 {t3:.0%}｜30 隊第 {int(r)} 分散"
+                            for v, t3, r in zip(E37["eff_n"], E37["top3"], E37["rk_eff"])],
+                           44 * len(E37) + 60, xtitle="有效得分人數（人）")
+                if cm37 is not None:
+                    longest = max(len(t) for t in fig.data[0].text)
+                    x_hi = max(float(E37["eff_n"].max()), cm37, 1)
+                    fig.update_xaxes(range=[0, x_hi * (1 + 0.03 * longest)])
+                    fig.add_vline(x=cm37, line=dict(color=MUTED, width=1.5, dash="dash"),
+                                  annotation_text=f"歷屆冠軍 {cm37:.1f} 人", annotation_position="top",
+                                  annotation_font=dict(size=12, color=INK_2))
+                    fig.update_layout(margin=dict(t=32))      # 虛線上的字放在圖的上方，要留空間才不會被切掉
+                st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+                st.caption("由最分散排到最靠少數人；「前 3 人佔」＝得分最多的 3 位球員各自替全隊拿了幾成分，「第幾分散」＝全聯盟裡第幾名（1＝最分散）。分散不等於比較強。")
+            reg37 = S["tg"][S["tg"]["season_type"] == "Regular Season"]["game_id"].nunique()
+            lines, chk = sto.scoring_spread_lines(D37, list(T["abbreviation"].head(10)), CH37, MED37, zh=zh, n_games=reg37)
+            insight(lines, where=slot37, check=chk)
+            to_story("陣容深度", "train_to_depth37")
+            with st.expander("全部球隊：頭號得分手、前 3 人佔比與有效得分人數"):
+                nice_table(pd.DataFrame({
+                    "球隊": [zh(a) for a in D37["abbreviation"]], "_key": D37["abbreviation"],
+                    "第幾分散": D37["rk_eff"].astype(int),
+                    "有效得分人數": [f"{v:.1f}" for v in D37["eff_n"]],
+                    "前 3 人佔": [f"{v:.0%}" for v in D37["top3"]],
+                    "頭號得分手": D37["star"], "他佔": [f"{v:.0%}" for v in D37["s1"]],
+                    "場數": D37["g"].astype(int)}),
+                    num_cols=("第幾分散", "有效得分人數", "前 3 人佔", "他佔", "場數"),
+                    dot_col="球隊", colors=TEAM_COLORS)
+                st.caption("只算已打完的例行賽；季中被交易的球員，只算他在這一隊替全隊拿的分。有效得分人數＝1 ÷（每位球員得分佔比的平方和）。")
+
 # ---------- 焦點人物：本季誰最值得看？（2026-11-23 改版新頁）----------
 if PAGE == "焦點人物":
     S = season_data()
